@@ -1,0 +1,961 @@
+package sshx
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
+
+	"hexshell/internal/model"
+)
+
+const (
+	readChunk       = 32 * 1024
+	maxPendingBytes = 512 * 1024
+	defaultTimeout  = 12 * time.Second
+	defaultKeep     = 30 * time.Second
+	defaultAuthWait = 60 * time.Second
+	bootstrapMarker = "\x1b]777;hexshell-bootstrap\x07"
+)
+
+// Session is a live SSH shell plus everything attached to it.
+type Session struct {
+	ID      string
+	AssetID string
+	Title   string
+	Opened  time.Time
+
+	client  *ssh.Client
+	session *ssh.Session
+	stdin   io.WriteCloser
+
+	mu           sync.Mutex
+	once         sync.Once
+	ready        bool
+	bootstrapped bool
+	pending      [][]byte
+	pendingBytes int
+
+	cfg   Config
+	codec *codec
+
+	recMu sync.Mutex
+	rec   *recorder
+
+	cwdMu sync.Mutex
+	cwd   string
+
+	osc oscParser
+
+	sftpMu     sync.Mutex
+	sftpTried  bool
+	sftpClient *sftp.Client
+	sftpErr    error
+	// sudoSession carries the SFTP subsystem when it runs as root through sudo.
+	sudoSession *ssh.Session
+
+	tunnelMu sync.Mutex
+	tunnels  map[string]*runningTunnel
+}
+
+// Manager owns every live session and forwards their streams to callbacks.
+type Manager struct {
+	mu       sync.RWMutex
+	sessions map[string]*Session
+
+	OnData           func(model.SessionDataEvent)
+	OnClosed         func(model.SessionClosedEvent)
+	OnHostKey        func(model.HostKeyEvent)
+	OnCwd            func(model.CwdEvent)
+	OnRecording      func(model.RecordingEvent)
+	OnTunnel         func(model.TunnelStatus)
+	OnTransfer       func(model.TransferProgress)
+	OnFileOperation  func(model.FileOperationProgress)
+	OnAuthPrompt     func(model.AuthPromptEvent)
+	OnAuthPromptDone func(string)
+
+	authMu            sync.Mutex
+	authPrompts       map[string]*authPromptWaiter
+	authPromptTimeout time.Duration
+}
+
+type authPromptReply struct {
+	answers  []string
+	canceled bool
+}
+
+type authPromptWaiter struct {
+	questionCount int
+	replies       chan authPromptReply
+}
+
+// NewManager returns an empty manager.
+func NewManager() *Manager {
+	return &Manager{
+		sessions:          make(map[string]*Session),
+		authPrompts:       make(map[string]*authPromptWaiter),
+		authPromptTimeout: defaultAuthWait,
+	}
+}
+
+func (m *Manager) prepareAuth(cfg *Config) {
+	cfg.AuthPromptTimeout = m.authPromptTimeout
+	cfg.AuthPrompt = m.authPromptChallenge(cfg.AssetID, cfg.Secret, cfg.InteractiveAuth)
+	if cfg.Jump != nil {
+		cfg.Jump.AuthPromptTimeout = m.authPromptTimeout
+		cfg.Jump.AuthPrompt = m.authPromptChallenge(cfg.Jump.AssetID, cfg.Jump.Secret, cfg.Jump.InteractiveAuth)
+	}
+}
+
+func (m *Manager) authPromptChallenge(assetID, secret string, interactive bool) ssh.KeyboardInteractiveChallenge {
+	return func(name, instruction string, questions []string, echos []bool) ([]string, error) {
+		if len(questions) == 0 {
+			return []string{}, nil
+		}
+		if len(questions) == 1 && !interactive {
+			return []string{secret}, nil
+		}
+
+		id := newID()
+		waiter := &authPromptWaiter{
+			questionCount: len(questions),
+			replies:       make(chan authPromptReply, 1),
+		}
+		m.authMu.Lock()
+		m.authPrompts[id] = waiter
+		m.authMu.Unlock()
+		defer func() {
+			m.authMu.Lock()
+			delete(m.authPrompts, id)
+			m.authMu.Unlock()
+			if m.OnAuthPromptDone != nil {
+				m.OnAuthPromptDone(id)
+			}
+		}()
+
+		if m.OnAuthPrompt == nil {
+			return nil, errors.New("交互认证界面尚未就绪")
+		}
+		promptQuestions := make([]model.AuthQuestion, len(questions))
+		for i, question := range questions {
+			promptQuestions[i] = model.AuthQuestion{Prompt: question, Echo: i < len(echos) && echos[i]}
+		}
+		timeout := m.authPromptTimeout
+		if timeout <= 0 {
+			timeout = defaultAuthWait
+		}
+		m.OnAuthPrompt(model.AuthPromptEvent{
+			ID:             id,
+			AssetID:        assetID,
+			Name:           name,
+			Instruction:    instruction,
+			Questions:      promptQuestions,
+			TimeoutSeconds: int(timeout / time.Second),
+		})
+
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case reply := <-waiter.replies:
+			if reply.canceled {
+				return nil, errors.New("用户取消了交互认证")
+			}
+			if len(reply.answers) != len(questions) {
+				return nil, errors.New("交互认证回答数量不正确")
+			}
+			return reply.answers, nil
+		case <-timer.C:
+			return nil, fmt.Errorf("交互认证等待输入超时（%d 秒）", int(timeout/time.Second))
+		}
+	}
+}
+
+// AnswerAuthPrompt unblocks one SSH keyboard-interactive challenge. Passing no
+// answers is an explicit cancellation, distinct from one empty answer.
+func (m *Manager) AnswerAuthPrompt(id string, answers []string) error {
+	m.authMu.Lock()
+	waiter, ok := m.authPrompts[id]
+	m.authMu.Unlock()
+	if !ok {
+		return errors.New("认证请求已结束或不存在")
+	}
+	if len(answers) != 0 && len(answers) != waiter.questionCount {
+		return errors.New("交互认证回答数量不正确")
+	}
+	reply := authPromptReply{answers: append([]string(nil), answers...), canceled: len(answers) == 0}
+	select {
+	case waiter.replies <- reply:
+		return nil
+	default:
+		return errors.New("认证请求已提交，请勿重复操作")
+	}
+}
+
+func newID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// List returns every live session.
+func (m *Manager) List() []model.SessionInfo {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SessionInfo, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		s.recMu.Lock()
+		recording := s.rec != nil
+		s.recMu.Unlock()
+		out = append(out, model.SessionInfo{
+			ID:        s.ID,
+			AssetID:   s.AssetID,
+			Title:     s.Title,
+			Host:      s.cfg.Host,
+			OpenedAt:  s.Opened.UTC().Format(time.RFC3339),
+			Recording: recording,
+			SFTPReady: s.sftpReady(),
+		})
+	}
+	return out
+}
+
+func (s *Session) sftpReady() bool {
+	s.sftpMu.Lock()
+	defer s.sftpMu.Unlock()
+	return s.sftpClient != nil && s.sftpErr == nil
+}
+
+func (m *Manager) get(id string) (*Session, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.sessions[id]
+	return s, ok
+}
+
+// Open dials the host, starts an interactive shell and applies the connection's
+// environment, working directory and initial command.
+func (m *Manager) Open(cfg Config) (model.SessionInfo, error) {
+	normalizeConfig(&cfg)
+	m.prepareAuth(&cfg)
+
+	rec := &hostKeyRecorder{}
+	client, res, cleanup, err := connect(cfg, rec)
+	if res != nil {
+		m.reportHostKey(cfg.AssetID, "", res)
+	}
+	if err != nil {
+		return model.SessionInfo{}, describeAuthError(err)
+	}
+
+	sess, err := client.NewSession()
+	if err != nil {
+		cleanup()
+		return model.SessionInfo{}, fmt.Errorf("创建会话失败: %w", err)
+	}
+
+	modes := ssh.TerminalModes{
+		// Keep bootstrap commands out of the user's terminal. bootstrap restores
+		// echo before any configured initial command is executed.
+		ssh.ECHO:          0,
+		ssh.TTY_OP_ISPEED: 14400,
+		ssh.TTY_OP_OSPEED: 14400,
+	}
+	if err := sess.RequestPty(cfg.TerminalType, cfg.Rows, cfg.Cols, modes); err != nil {
+		sess.Close()
+		cleanup()
+		return model.SessionInfo{}, fmt.Errorf("申请 PTY 失败: %w", err)
+	}
+
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		sess.Close()
+		cleanup()
+		return model.SessionInfo{}, fmt.Errorf("stdin 管道失败: %w", err)
+	}
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		sess.Close()
+		cleanup()
+		return model.SessionInfo{}, fmt.Errorf("stdout 管道失败: %w", err)
+	}
+	stderr, err := sess.StderrPipe()
+	if err != nil {
+		sess.Close()
+		cleanup()
+		return model.SessionInfo{}, fmt.Errorf("stderr 管道失败: %w", err)
+	}
+
+	if err := sess.Shell(); err != nil {
+		sess.Close()
+		cleanup()
+		return model.SessionInfo{}, fmt.Errorf("启动 shell 失败: %w", err)
+	}
+
+	codec, err := newCodec(cfg.Charset)
+	if err != nil {
+		sess.Close()
+		cleanup()
+		return model.SessionInfo{}, err
+	}
+
+	s := &Session{
+		ID:      newID(),
+		AssetID: cfg.AssetID,
+		Title:   cfg.Title,
+		Opened:  time.Now(),
+		client:  client,
+		session: sess,
+		stdin:   stdin,
+		cfg:     cfg,
+		codec:   codec,
+		tunnels: map[string]*runningTunnel{},
+	}
+	if s.Title == "" {
+		s.Title = cfg.User + "@" + cfg.Host
+	}
+
+	m.mu.Lock()
+	m.sessions[s.ID] = s
+	m.mu.Unlock()
+
+	if cfg.EnableLog {
+		if err := m.StartRecording(s.ID, cfg.LogDir); err != nil {
+			m.emitLog(s.ID, fmt.Sprintf("开始录制失败: %v", err))
+		}
+	}
+
+	go m.pump(s, stdout)
+	go m.pump(s, stderr)
+	go m.keepalive(s)
+	go func() {
+		err := sess.Wait()
+		m.finish(s.ID, exitReason(err))
+	}()
+
+	// Apply shell configuration after the shell exists.
+	go m.bootstrap(s)
+
+	return model.SessionInfo{
+		ID:        s.ID,
+		AssetID:   s.AssetID,
+		Title:     s.Title,
+		Host:      cfg.Host,
+		OpenedAt:  s.Opened.UTC().Format(time.RFC3339),
+		Recording: s.rec != nil,
+	}, nil
+}
+
+// bootstrap sends the working directory, environment and initial command, and
+// installs a prompt hook so the SFTP panel can follow the shell's directory.
+func (m *Manager) bootstrap(s *Session) {
+	time.Sleep(150 * time.Millisecond)
+
+	// The marker separates the shell's first, unconfigured prompt from the
+	// prompt rendered after bootstrap. It is removed in deliver, together with
+	// that stale prompt, so login banners remain visible without showing two
+	// prompts. Keep the escape sequence quoted: if a server unexpectedly echoes
+	// the command text, it must not look like the real marker.
+	commands := []string{`printf '\033]777;hexshell-bootstrap\007'`, `export COLORTERM=truecolor CLICOLOR=1`}
+	if s.cfg.WorkDir != "" {
+		commands = append(commands, "cd "+shellQuote(s.cfg.WorkDir)+" 2>/dev/null")
+	}
+	for _, kv := range s.cfg.EnvVars {
+		if strings.TrimSpace(kv.Key) == "" {
+			continue
+		}
+		commands = append(commands, "export "+kv.Key+"="+shellQuote(kv.Value))
+	}
+	// bash/zsh report the working directory over OSC 7 so the SFTP panel can
+	// follow `cd` even when the user has not enabled the separate terminal
+	// enhancement features. The client-side "路径联动" switch decides whether
+	// to consume these events.
+	// A restrained coloured prompt is installed only when the remote prompt has
+	// no colour of its own. Nothing is written to the remote shell profile.
+	commands = append(commands, `if [ -n "$BASH_VERSION" ]; then __hexshell_osc7(){ printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$PWD"; }; case ";${PROMPT_COMMAND:-};" in *";__hexshell_osc7;"*) ;; *) PROMPT_COMMAND="__hexshell_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; case "${PS1:-}" in *'\033['*|*'\e['*) ;; *) PS1='\[\033[1;34m\]\u@\h\[\033[0m\]:\[\033[1;36m\]\w\[\033[0m\]\$ ' ;; esac; elif [ -n "$ZSH_VERSION" ]; then __hexshell_osc7(){ printf '\033]7;file://%s%s\007' "${HOST:-localhost}" "$PWD"; }; autoload -Uz add-zsh-hook 2>/dev/null; add-zsh-hook precmd __hexshell_osc7 2>/dev/null || true; case "${PROMPT:-}" in *'%F{'*|*'\033['*|*'\e['*) ;; *) PROMPT='%F{blue}%n@%m%f:%F{cyan}%~%f%# ' ;; esac; fi`)
+	commands = append(commands, "stty echo 2>/dev/null")
+	if s.cfg.InitialCommand != "" {
+		commands = append(commands, s.cfg.InitialCommand)
+	}
+	_ = m.Write(s.ID, []byte(strings.Join(commands, "; ")+"\n"))
+}
+
+func shellQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+func normalizeConfig(cfg *Config) {
+	if cfg.Port == 0 {
+		cfg.Port = 22
+	}
+	if cfg.Cols <= 0 {
+		cfg.Cols = 80
+	}
+	if cfg.Rows <= 0 {
+		cfg.Rows = 24
+	}
+	if cfg.TerminalType == "" {
+		cfg.TerminalType = "xterm-256color"
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = int(defaultTimeout / time.Second)
+	}
+	if cfg.User == "" {
+		cfg.User = "root"
+	}
+}
+
+// reportHostKey emits the trust decision for the UI.
+func (m *Manager) reportHostKey(assetID, sessionID string, res *handshakeResult) {
+	if m.OnHostKey == nil || res == nil {
+		return
+	}
+	m.OnHostKey(model.HostKeyEvent{
+		SessionID:   sessionID,
+		Host:        assetID,
+		Fingerprint: res.Fingerprint,
+		Status:      res.HostKeyStatus,
+		Message:     res.HostKeyMsg,
+	})
+}
+
+func (m *Manager) emitLog(sessionID, msg string) {
+	if m.OnRecording != nil {
+		m.OnRecording(model.RecordingEvent{SessionID: sessionID, Message: msg})
+	}
+}
+
+func exitReason(err error) string {
+	if err == nil {
+		return "会话已结束（远端 shell 退出）"
+	}
+	var ee *ssh.ExitError
+	if errors.As(err, &ee) {
+		return fmt.Sprintf("远端退出，状态码 %d", ee.ExitStatus())
+	}
+	return "会话中断：" + err.Error()
+}
+
+func (m *Manager) pump(s *Session, r io.Reader) {
+	if s.codec != nil {
+		r = transform.NewReader(r, s.codec.decoder)
+	}
+	buf := make([]byte, readChunk)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			m.deliver(s.ID, chunk)
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (m *Manager) deliver(id string, chunk []byte) {
+	s, ok := m.get(id)
+	if !ok {
+		return
+	}
+	// Track the reported working directory, then record and forward.
+	for _, p := range s.osc.feed(chunk) {
+		s.cwdMu.Lock()
+		s.cwd = p
+		s.cwdMu.Unlock()
+		if m.OnCwd != nil {
+			m.OnCwd(model.CwdEvent{SessionID: id, Path: p})
+		}
+	}
+	s.recMu.Lock()
+	if s.rec != nil {
+		s.rec.write(chunk)
+	}
+	s.recMu.Unlock()
+
+	s.mu.Lock()
+	if !s.bootstrapped || !s.ready {
+		if s.pendingBytes+len(chunk) <= maxPendingBytes {
+			s.pending = append(s.pending, chunk)
+			s.pendingBytes += len(chunk)
+		}
+
+		if !s.bootstrapped {
+			buffered := bytes.Join(s.pending, nil)
+			cleaned, complete := cleanBootstrapOutput(buffered)
+			if !complete {
+				s.mu.Unlock()
+				return
+			}
+			s.bootstrapped = true
+			s.pending = nil
+			s.pendingBytes = len(cleaned)
+			if len(cleaned) > 0 {
+				s.pending = append(s.pending, cleaned)
+			}
+		}
+
+		if !s.ready {
+			s.mu.Unlock()
+			return
+		}
+
+		pending := s.pending
+		s.pending = nil
+		s.pendingBytes = 0
+		s.mu.Unlock()
+		for _, buffered := range pending {
+			m.emit(id, buffered)
+		}
+		return
+	}
+	s.mu.Unlock()
+	m.emit(id, chunk)
+}
+
+// cleanBootstrapOutput removes the private bootstrap marker and the stale
+// prompt immediately before it. The final prompt is emitted by the shell after
+// bootstrap and remains untouched. Startup banners end on earlier lines and
+// are therefore preserved.
+func cleanBootstrapOutput(data []byte) ([]byte, bool) {
+	marker := []byte(bootstrapMarker)
+	i := bytes.Index(data, marker)
+	if i < 0 {
+		return nil, false
+	}
+
+	prefix := data[:i]
+	end := len(prefix)
+	for end > 0 && (prefix[end-1] == '\r' || prefix[end-1] == '\n') {
+		end--
+	}
+	lineStart := 0
+	if j := bytes.LastIndexAny(prefix[:end], "\r\n"); j >= 0 {
+		lineStart = j + 1
+	}
+
+	cleaned := make([]byte, 0, lineStart+len(data)-i-len(marker))
+	cleaned = append(cleaned, prefix[:lineStart]...)
+	cleaned = append(cleaned, data[i+len(marker):]...)
+	return cleaned, true
+}
+
+func (m *Manager) emit(id string, chunk []byte) {
+	if m.OnData == nil {
+		return
+	}
+	m.OnData(model.SessionDataEvent{
+		SessionID: id,
+		DataB64:   base64.StdEncoding.EncodeToString(chunk),
+	})
+}
+
+// Ready flushes output buffered before the UI attached its terminal.
+func (m *Manager) Ready(id string) error {
+	s, ok := m.get(id)
+	if !ok {
+		return fmt.Errorf("会话 %s 不存在", id)
+	}
+	s.mu.Lock()
+	s.ready = true
+	if !s.bootstrapped {
+		s.mu.Unlock()
+		return nil
+	}
+	pending := s.pending
+	s.pending = nil
+	s.pendingBytes = 0
+	s.mu.Unlock()
+
+	for _, chunk := range pending {
+		m.emit(id, chunk)
+	}
+	return nil
+}
+
+// Write forwards terminal input to the remote shell.
+func (m *Manager) Write(id string, data []byte) error {
+	s, ok := m.get(id)
+	if !ok {
+		return fmt.Errorf("会话 %s 不存在", id)
+	}
+	if s.codec != nil {
+		encoded, _, err := transform.Bytes(s.codec.encoder, data)
+		if err == nil {
+			data = encoded
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.stdin.Write(data)
+	return err
+}
+
+// Broadcast writes the same input to several sessions at once.
+func (m *Manager) Broadcast(ids []string, data []byte) error {
+	var firstErr error
+	sent := 0
+	for _, id := range ids {
+		if err := m.Write(id, data); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sent++
+	}
+	if firstErr != nil && sent == 0 {
+		return firstErr
+	}
+	return nil
+}
+
+// Resize reports a new terminal size.
+func (m *Manager) Resize(id string, cols, rows int) error {
+	s, ok := m.get(id)
+	if !ok {
+		return fmt.Errorf("会话 %s 不存在", id)
+	}
+	if cols <= 0 || rows <= 0 {
+		return nil
+	}
+	return s.session.WindowChange(rows, cols)
+}
+
+// Close terminates one session; it is safe to call more than once.
+func (m *Manager) Close(id string) error {
+	if _, ok := m.get(id); !ok {
+		return nil
+	}
+	m.finish(id, "会话已关闭")
+	return nil
+}
+
+// CloseAll terminates every session, used on shutdown.
+func (m *Manager) CloseAll() {
+	m.authMu.Lock()
+	for _, waiter := range m.authPrompts {
+		select {
+		case waiter.replies <- authPromptReply{canceled: true}:
+		default:
+		}
+	}
+	m.authMu.Unlock()
+	for _, info := range m.List() {
+		m.finish(info.ID, "应用退出")
+	}
+}
+
+func (m *Manager) finish(id, reason string) {
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	if ok {
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	s.once.Do(func() {
+		m.stopSessionTunnels(s)
+		m.SFTPClose(s.ID)
+		s.recMu.Lock()
+		if s.rec != nil {
+			s.rec.close()
+			s.rec = nil
+		}
+		s.recMu.Unlock()
+		_ = s.session.Close()
+		_ = s.client.Close()
+	})
+	if m.OnClosed != nil {
+		m.OnClosed(model.SessionClosedEvent{SessionID: id, Reason: reason})
+	}
+}
+
+func (m *Manager) keepalive(s *Session) {
+	interval := time.Duration(s.cfg.Heartbeat) * time.Second
+	if interval <= 0 {
+		interval = defaultKeep
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		if _, ok := m.get(s.ID); !ok {
+			return
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := s.client.SendRequest("keepalive@openssh.com", true, nil)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				m.finish(s.ID, "连接已断开（心跳失败）")
+				return
+			}
+		case <-time.After(10 * time.Second):
+			m.finish(s.ID, "连接已断开（心跳超时）")
+			return
+		}
+	}
+}
+
+// RunCommand executes a one-off command over the session's connection, used by
+// features such as uploading a public key.
+func (m *Manager) RunCommand(sessionID, command string) (string, error) {
+	s, ok := m.get(sessionID)
+	if !ok {
+		return "", fmt.Errorf("会话 %s 不存在", sessionID)
+	}
+	sess, err := s.client.NewSession()
+	if err != nil {
+		return "", fmt.Errorf("创建命令通道失败: %w", err)
+	}
+	defer sess.Close()
+	out, err := sess.CombinedOutput(command)
+	return string(out), err
+}
+
+// Cwd reports the last working directory the remote shell announced.
+func (m *Manager) Cwd(id string) string {
+	s, ok := m.get(id)
+	if !ok {
+		return ""
+	}
+	s.cwdMu.Lock()
+	defer s.cwdMu.Unlock()
+	return s.cwd
+}
+
+// TestConnection performs a full handshake without starting a shell.
+func (m *Manager) TestConnection(cfg Config) model.ConnectTest {
+	normalizeConfig(&cfg)
+	m.prepareAuth(&cfg)
+	rec := &hostKeyRecorder{}
+	_, res, cleanup, err := connect(cfg, rec)
+	result := model.ConnectTest{}
+	if res != nil {
+		result.Fingerprint = res.Fingerprint
+		result.ServerVersion = res.ServerVersion
+		result.ExpectedKey = res.ExpectedKey
+		if res.HostKeyStatus == "mismatch" {
+			result.HostKeyChanged = true
+			result.PresentedKey = res.Fingerprint
+		}
+	}
+	if err != nil {
+		result.OK = false
+		result.Message = describeAuthError(err).Error()
+		return result
+	}
+	defer cleanup()
+
+	result.OK = true
+	if res != nil && res.ServerVersion != "" {
+		result.Message = "连接成功：" + res.ServerVersion
+	} else {
+		result.Message = "连接成功"
+	}
+	if res != nil && res.HostKeyStatus == "added" {
+		result.Message += "（首次连接，已记录主机指纹）"
+	}
+	return result
+}
+
+// ---------- recording ----------
+
+type recorder struct {
+	f    *os.File
+	path string
+}
+
+func (r *recorder) write(p []byte) {
+	if r.f == nil {
+		return
+	}
+	_, _ = r.f.Write(p)
+}
+
+func (r *recorder) close() error {
+	if r.f == nil {
+		return nil
+	}
+	err := r.f.Close()
+	r.f = nil
+	return err
+}
+
+// StartRecording tees this session's output into a log file.
+func (m *Manager) StartRecording(id, dir string) error {
+	s, ok := m.get(id)
+	if !ok {
+		return fmt.Errorf("会话 %s 不存在", id)
+	}
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, "Documents", "hexshell-logs")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("创建日志目录失败: %w", err)
+	}
+	name := fmt.Sprintf("%s-%s.log", sanitizeName(s.Title), time.Now().Format("20060102-150405"))
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("创建日志文件失败: %w", err)
+	}
+	header := fmt.Sprintf("# HexShell 会话记录\n# 目标: %s@%s:%d\n# 开始: %s\n\n",
+		s.cfg.User, s.cfg.Host, s.cfg.Port, time.Now().Format(time.RFC3339))
+	_, _ = f.WriteString(header)
+
+	s.recMu.Lock()
+	if s.rec != nil {
+		_ = s.rec.close()
+	}
+	s.rec = &recorder{f: f, path: path}
+	s.recMu.Unlock()
+
+	if m.OnRecording != nil {
+		m.OnRecording(model.RecordingEvent{SessionID: id, Active: true, Path: path, Message: "已开始记录终端输出"})
+	}
+	return nil
+}
+
+// StopRecording stops logging and reports the file that holds the session.
+func (m *Manager) StopRecording(id string) (string, error) {
+	s, ok := m.get(id)
+	if !ok {
+		return "", fmt.Errorf("会话 %s 不存在", id)
+	}
+	s.recMu.Lock()
+	path := ""
+	if s.rec != nil {
+		path = s.rec.path
+		_ = s.rec.close()
+		s.rec = nil
+	}
+	s.recMu.Unlock()
+
+	if m.OnRecording != nil {
+		m.OnRecording(model.RecordingEvent{SessionID: id, Active: false, Path: path, Message: "已停止记录终端输出"})
+	}
+	return path, nil
+}
+
+// RecordingPath reports the active log file, if any.
+func (m *Manager) RecordingPath(id string) string {
+	s, ok := m.get(id)
+	if !ok {
+		return ""
+	}
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	if s.rec == nil {
+		return ""
+	}
+	return s.rec.path
+}
+
+func sanitizeName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "session"
+	}
+	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_", "@", "_")
+	return replacer.Replace(name)
+}
+
+// ---------- charset ----------
+
+type codec struct {
+	decoder transform.Transformer
+	encoder transform.Transformer
+}
+
+// newCodec returns a nil codec for UTF-8/auto, meaning "pass bytes through".
+func newCodec(charset string) (*codec, error) {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
+	case "", "auto", "utf-8", "utf8":
+		return nil, nil
+	case "gbk", "gb2312", "gb18030":
+		return &codec{
+			decoder: simplifiedchinese.GBK.NewDecoder(),
+			encoder: simplifiedchinese.GBK.NewEncoder(),
+		}, nil
+	default:
+		return nil, fmt.Errorf("暂不支持编码 %q（可用: auto、utf-8、gbk）", charset)
+	}
+}
+
+// ---------- OSC 7 parsing ----------
+
+// oscParser extracts OSC 7 working-directory reports from the output stream,
+// tolerating sequences that are split across reads.
+type oscParser struct {
+	tail []byte
+}
+
+func (p *oscParser) feed(chunk []byte) []string {
+	data := append(p.tail, chunk...)
+	var paths []string
+	const prefix = "\x1b]7;"
+	for {
+		i := bytes.Index(data, []byte(prefix))
+		if i < 0 {
+			if len(data) > 8 {
+				data = data[len(data)-8:]
+			}
+			break
+		}
+		rest := data[i+len(prefix):]
+		end := bytes.IndexByte(rest, 0x07)
+		termLen := 1
+		if j := bytes.Index(rest, []byte("\x1b\\")); j >= 0 && (end < 0 || j < end) {
+			end = j
+			termLen = 2
+		}
+		if end < 0 {
+			data = data[i:]
+			break
+		}
+		if p := oscPath(string(rest[:end])); p != "" {
+			paths = append(paths, p)
+		}
+		data = rest[end+termLen:]
+	}
+	p.tail = append([]byte(nil), data...)
+	return paths
+}
+
+func oscPath(payload string) string {
+	payload = strings.TrimSpace(payload)
+	if i := strings.Index(payload, "://"); i >= 0 {
+		rest := payload[i+3:]
+		if j := strings.IndexByte(rest, '/'); j >= 0 {
+			return rest[j:]
+		}
+		return ""
+	}
+	if strings.HasPrefix(payload, "/") {
+		return payload
+	}
+	return ""
+}

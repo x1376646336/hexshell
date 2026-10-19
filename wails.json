@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "hexshell",
+  "outputfilename": "hexshell",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "info": {
+    "companyName": "HexShell",
+    "productName": "HexShell",
+    "productVersion": "0.1.0",
+    "copyright": "本地 SSH 终端"
+  },
+  "author": {
+    "name": "xuyefang",
+    "email": "xuyf@dhcc-ai.com.cn"
+  }
+}
