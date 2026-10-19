@@ -1,13 +1,27 @@
 <script lang="ts" setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import {
   ArrowDownToLine,
   ArrowUp,
   ArchiveRestore,
   CircleAlert,
   CircleCheck,
+  Database,
   File,
+  FileArchive,
+  FileAudio,
+  FileChartColumn,
+  FileCode2,
+  FileCog,
+  FileImage,
+  FileJson2,
+  FileKey2,
   FilePenLine,
+  FileSpreadsheet,
+  FileTerminal,
+  FileText,
+  FileType2,
+  FileVideo,
   ExternalLink,
   Folder,
   FolderOpen,
@@ -18,6 +32,7 @@ import {
   LoaderCircle,
   Maximize2,
   MoreHorizontal,
+  Package,
   Pencil,
   RefreshCw,
   Rocket,
@@ -132,6 +147,28 @@ interface ArchiveType {
   single: boolean
 }
 
+type FileIconTone =
+  | 'archive'
+  | 'code'
+  | 'config'
+  | 'data'
+  | 'document'
+  | 'folder'
+  | 'generic'
+  | 'image'
+  | 'key'
+  | 'link'
+  | 'media'
+  | 'package'
+  | 'pdf'
+  | 'presentation'
+  | 'spreadsheet'
+
+interface FileVisual {
+  icon: Component
+  tone: FileIconTone
+}
+
 interface DeleteProgress {
   current: number
   total: number
@@ -187,6 +224,48 @@ const ARCHIVE_TYPES: ArchiveType[] = [
   { label: 'XZ 单文件', suffix: '.xz', single: true },
   { label: 'ZST 单文件', suffix: '.zst', single: true },
 ]
+const FILE_VISUALS: Record<FileIconTone, FileVisual> = {
+  archive: { icon: FileArchive, tone: 'archive' },
+  code: { icon: FileCode2, tone: 'code' },
+  config: { icon: FileCog, tone: 'config' },
+  data: { icon: FileJson2, tone: 'data' },
+  document: { icon: FileText, tone: 'document' },
+  folder: { icon: Folder, tone: 'folder' },
+  generic: { icon: File, tone: 'generic' },
+  image: { icon: FileImage, tone: 'image' },
+  key: { icon: FileKey2, tone: 'key' },
+  link: { icon: Link, tone: 'link' },
+  media: { icon: FileVideo, tone: 'media' },
+  package: { icon: Package, tone: 'package' },
+  pdf: { icon: FileText, tone: 'pdf' },
+  presentation: { icon: FileChartColumn, tone: 'presentation' },
+  spreadsheet: { icon: FileSpreadsheet, tone: 'spreadsheet' },
+}
+const AUDIO_FILE_VISUAL: FileVisual = { icon: FileAudio, tone: 'media' }
+const DATABASE_FILE_VISUAL: FileVisual = { icon: Database, tone: 'data' }
+const FONT_FILE_VISUAL: FileVisual = { icon: FileType2, tone: 'document' }
+const SCRIPT_FILE_VISUAL: FileVisual = { icon: FileTerminal, tone: 'code' }
+const ARCHIVE_EXTENSIONS = new Set(['cab', 'lz', 'lz4', 'lzh', 'arj'])
+const SPREADSHEET_EXTENSIONS = new Set(['xls', 'xlsx', 'xlsm', 'xlsb', 'ods', 'csv', 'tsv', 'numbers'])
+const DOCUMENT_EXTENSIONS = new Set(['doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'markdown', 'pages'])
+const PRESENTATION_EXTENSIONS = new Set(['ppt', 'pptx', 'pptm', 'odp', 'key'])
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'avif'])
+const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'mov', 'avi', 'webm', 'flv', 'wmv', 'm4v', 'mpeg', 'mpg'])
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'wma'])
+const CODE_EXTENSIONS = new Set([
+  'c', 'cc', 'cpp', 'cs', 'css', 'dart', 'go', 'h', 'hpp', 'html', 'java', 'js', 'jsx', 'kt', 'kts',
+  'less', 'lua', 'php', 'py', 'rb', 'rs', 'sass', 'scala', 'scss', 'sql', 'swift', 'ts', 'tsx', 'vue',
+])
+const SCRIPT_EXTENSIONS = new Set(['sh', 'bash', 'zsh', 'fish', 'bat', 'cmd', 'ps1'])
+const DATA_EXTENSIONS = new Set(['json', 'jsonl', 'xml', 'yaml', 'yml', 'toml', 'properties'])
+const DATABASE_EXTENSIONS = new Set(['db', 'db3', 'sqlite', 'sqlite3', 'mdb', 'accdb'])
+const PACKAGE_EXTENSIONS = new Set(['jar', 'war', 'ear', 'apk', 'deb', 'rpm', 'dmg', 'iso', 'pkg', 'whl'])
+const KEY_EXTENSIONS = new Set(['pem', 'key', 'crt', 'cer', 'p12', 'pfx', 'pub'])
+const FONT_EXTENSIONS = new Set(['ttf', 'otf', 'woff', 'woff2', 'eot'])
+const CONFIG_NAMES = new Set([
+  '.dockerignore', '.editorconfig', '.env', '.gitattributes', '.gitignore', '.npmrc', '.prettierrc',
+  'dockerfile', 'jenkinsfile', 'makefile', 'nginx.conf', 'procfile',
+])
 
 const tab = ref<'files' | 'history'>('files')
 
@@ -428,6 +507,34 @@ function entryType(entry: model.SFTPEntry): string {
   const dot = entry.name.lastIndexOf('.')
   if (dot <= 0 || dot === entry.name.length - 1) return '文件'
   return `${entry.name.slice(dot + 1).toLowerCase()} 文件`
+}
+
+function fileVisual(entry: model.SFTPEntry): FileVisual {
+  if (entry.dir) return FILE_VISUALS.folder
+  if (entry.symlink) return FILE_VISUALS.link
+
+  const lower = entry.name.trim().toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  const extension = dot >= 0 && dot < lower.length - 1 ? lower.slice(dot + 1) : ''
+
+  if (archiveType(lower) || ARCHIVE_EXTENSIONS.has(extension)) return FILE_VISUALS.archive
+  if (SPREADSHEET_EXTENSIONS.has(extension)) return FILE_VISUALS.spreadsheet
+  if (extension === 'pdf') return FILE_VISUALS.pdf
+  if (DOCUMENT_EXTENSIONS.has(extension) || ['license', 'readme', 'changelog'].includes(lower)) return FILE_VISUALS.document
+  if (PRESENTATION_EXTENSIONS.has(extension)) return FILE_VISUALS.presentation
+  if (IMAGE_EXTENSIONS.has(extension)) return FILE_VISUALS.image
+  if (VIDEO_EXTENSIONS.has(extension)) return FILE_VISUALS.media
+  if (AUDIO_EXTENSIONS.has(extension)) return AUDIO_FILE_VISUAL
+  if (SCRIPT_EXTENSIONS.has(extension)) return SCRIPT_FILE_VISUAL
+  if (CODE_EXTENSIONS.has(extension)) return FILE_VISUALS.code
+  if (CONFIG_NAMES.has(lower) || ['cfg', 'conf', 'config', 'env', 'ini'].includes(extension)) return FILE_VISUALS.config
+  if (DATA_EXTENSIONS.has(extension)) return FILE_VISUALS.data
+  if (DATABASE_EXTENSIONS.has(extension)) return DATABASE_FILE_VISUAL
+  if (PACKAGE_EXTENSIONS.has(extension)) return FILE_VISUALS.package
+  if (KEY_EXTENSIONS.has(extension)) return FILE_VISUALS.key
+  if (FONT_EXTENSIONS.has(extension)) return FONT_FILE_VISUAL
+  if (['log', 'out', 'trace'].includes(extension)) return FILE_VISUALS.document
+  return FILE_VISUALS.generic
 }
 
 function archiveType(name: string): ArchiveType | null {
@@ -1637,10 +1744,8 @@ onBeforeUnmount(() => {
               />
             </span>
             <span class="col-name" :title="row.entry.linkTarget ? `${row.entry.path} → ${row.entry.linkTarget}` : row.entry.path">
-              <span class="ico">
-                <Folder v-if="row.entry.dir" :size="15" />
-                <Link v-else-if="row.entry.symlink" :size="15" />
-                <File v-else :size="15" />
+              <span :class="['ico', `ico-${fileVisual(row.entry).tone}`]" aria-hidden="true">
+                <component :is="fileVisual(row.entry).icon" :size="15" />
               </span>
               <span class="name-text">{{ row.entry.name }}</span>
             </span>
@@ -2646,9 +2751,66 @@ onBeforeUnmount(() => {
 }
 
 .ico {
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
-  color: var(--warning);
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ico-folder,
+.ico-key {
+  color: var(--warning);
+}
+
+.ico-link {
+  color: color-mix(in srgb, var(--accent) 58%, #9b6cff);
+}
+
+.ico-archive,
+.ico-package {
+  color: color-mix(in srgb, var(--warning) 78%, var(--danger));
+}
+
+.ico-spreadsheet {
+  color: var(--ok);
+}
+
+.ico-document {
+  color: var(--accent);
+}
+
+.ico-pdf {
+  color: var(--danger);
+}
+
+.ico-presentation {
+  color: color-mix(in srgb, var(--warning) 62%, var(--danger));
+}
+
+.ico-image {
+  color: color-mix(in srgb, var(--accent) 45%, #d05ace);
+}
+
+.ico-media {
+  color: color-mix(in srgb, var(--danger) 62%, #a66cff);
+}
+
+.ico-code {
+  color: color-mix(in srgb, var(--accent) 58%, #19bca5);
+}
+
+.ico-data {
+  color: color-mix(in srgb, var(--accent) 58%, #8b5cf6);
+}
+
+.ico-config {
+  color: var(--muted-strong);
+}
+
+.ico-generic {
+  color: var(--muted);
 }
 
 .dim {
