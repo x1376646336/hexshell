@@ -50,8 +50,16 @@ case "$mode" in
     "$WAILS_BIN" build
     open build/bin/hexshell.app
     ;;
+  adapter)
+    "$0" build
+    ./scripts/build-zoc-adapter.sh build
+    ;;
+  adapter-install)
+    "$0" build
+    ./scripts/build-zoc-adapter.sh install
+    ;;
   *)
-    echo "用法: $0 [build|dev|test|app]" >&2
+    echo "用法: $0 [build|dev|test|app|adapter|adapter-install]" >&2
     exit 2
     ;;
 esac

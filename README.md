@@ -1,5 +1,7 @@
 # HexShell
 
+> 面向使用者的功能介绍见 [`docs/功能介绍.md`](docs/功能介绍.md)（含各界面截图）；本文件面向开发与构建。
+
 本地 macOS SSH 客户端。用 Wails v2（Go 后端 + 系统 WKWebView）重写，覆盖源码丢失的 HexHub 的
 **Shell / SSH 部分**：不含数据库客户端、不含 SQL 编辑器、不含登录与权限体系。
 

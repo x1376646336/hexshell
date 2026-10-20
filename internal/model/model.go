@@ -198,6 +198,29 @@ type OpenOptions struct {
 	Title   string `json:"title"`
 }
 
+// ExternalLaunchRequest 是本地客户端适配器产生的脱敏连接请求；凭据不进入 UI 模型。
+type ExternalLaunchRequest struct {
+	ID             string   `json:"id"`
+	Source         string   `json:"source"`
+	ReceivedAt     string   `json:"receivedAt"`
+	Status         string   `json:"status"` // ready | unsupported
+	Message        string   `json:"message"`
+	Host           string   `json:"host"`
+	Port           int      `json:"port"`
+	User           string   `json:"user"`
+	Title          string   `json:"title"`
+	AuthType       AuthType `json:"authType"`
+	HasCredential  bool     `json:"hasCredential"`
+	DiagnosticPath string   `json:"diagnosticPath"`
+}
+
+// ExternalOpenOptions 确认外部请求并提供终端尺寸，真实凭据只留在后端内存中。
+type ExternalOpenOptions struct {
+	RequestID string `json:"requestID"`
+	Cols      int    `json:"cols"`
+	Rows      int    `json:"rows"`
+}
+
 // AuthQuestion is one keyboard-interactive challenge from the SSH server.
 type AuthQuestion struct {
 	Prompt string `json:"prompt"`

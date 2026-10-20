@@ -51,6 +51,9 @@ type App struct {
 	nativeMenuMu               sync.Mutex
 	nativeShortcutAccelerators map[*menu.MenuItem]*keys.Accelerator
 	nativeShortcutsEnabled     bool
+
+	externalMu       sync.Mutex
+	externalRequests map[string]*externalRequest
 }
 
 // NewApp creates the backend.
@@ -58,6 +61,7 @@ func NewApp() *App {
 	return &App{
 		nativeShortcutAccelerators: make(map[*menu.MenuItem]*keys.Accelerator),
 		nativeShortcutsEnabled:     true,
+		externalRequests:           make(map[string]*externalRequest),
 	}
 }
 
@@ -91,6 +95,7 @@ func (a *App) startup(ctx context.Context) {
 	mgr.OnAuthPrompt = func(e model.AuthPromptEvent) { runtime.EventsEmit(a.ctx, "session:auth-prompt", e) }
 	mgr.OnAuthPromptDone = func(id string) { runtime.EventsEmit(a.ctx, "session:auth-prompt-done", id) }
 	a.ssh = mgr
+	a.flushExternalLaunches()
 
 	fmt.Fprintf(os.Stderr, "hexshell: backend ready, data dir %s\n", dir)
 }

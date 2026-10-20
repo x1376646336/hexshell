@@ -10,7 +10,14 @@
     "companyName": "HexShell",
     "productName": "HexShell",
     "productVersion": "0.1.0",
-    "copyright": "本地 SSH 终端"
+    "copyright": "本地 SSH 终端",
+    "protocols": [
+      {
+        "scheme": "hexshell",
+        "description": "HexShell 外部连接",
+        "role": "Viewer"
+      }
+    ]
   },
   "author": {
     "name": "xuyefang",

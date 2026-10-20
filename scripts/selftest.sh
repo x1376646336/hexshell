@@ -128,9 +128,17 @@ grep -q READY "${SERVER_LOG}" || fail "自检 SSH 服务器未就绪"
 sed -n '1p' "${SERVER_LOG}"
 
 echo "▶ 4/5 运行应用自检模式（${RUN_SECONDS} 秒）"
-pkill -f "hexshell.app/Contents/MacOS/hexshell" 2>/dev/null
+APP_EXEC="${ROOT}/build/bin/hexshell.app/Contents/MacOS/hexshell"
+pkill -f "${APP_EXEC}" 2>/dev/null
+# 单实例锁的释放晚于 SIGTERM 发出时刻；立即重启会把自检参数
+# 交给正在退出的旧进程，从而得到一份空日志。
+for _ in {1..50}; do
+  pgrep -f "${APP_EXEC}" >/dev/null 2>&1 || break
+  sleep 0.1
+done
+pgrep -f "${APP_EXEC}" >/dev/null 2>&1 && fail "旧应用实例未能及时退出"
 HEXSHELL_SELFTEST="${ASSET_ID}" HEXSHELL_SELFTEST_CMD='echo hexshell-selftest-ok' \
-  "${ROOT}/build/bin/hexshell.app/Contents/MacOS/hexshell" > "${LOG}" 2>&1 &
+  "${APP_EXEC}" > "${LOG}" 2>&1 &
 APP_PID=$!
 sleep "${RUN_SECONDS}"
 

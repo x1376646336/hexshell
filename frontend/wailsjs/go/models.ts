@@ -1,15 +1,15 @@
 export namespace model {
-	
+
 	export class AppInfo {
 	    version: string;
 	    dataDir: string;
 	    assetsPath: string;
 	    knownHostsPath: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AppInfo(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.version = source["version"];
@@ -30,7 +30,7 @@ export namespace model {
 	    disabled: boolean;
 	    note: string;
 	    color: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Tunnel(source);
 	    }
@@ -369,6 +369,56 @@ export namespace model {
 	    }
 	}
 	
+	export class ExternalLaunchRequest {
+	    id: string;
+	    source: string;
+	    receivedAt: string;
+	    status: string;
+	    message: string;
+	    host: string;
+	    port: number;
+	    user: string;
+	    title: string;
+	    authType: string;
+	    hasCredential: boolean;
+	    diagnosticPath: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ExternalLaunchRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.source = source["source"];
+	        this.receivedAt = source["receivedAt"];
+	        this.status = source["status"];
+	        this.message = source["message"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.user = source["user"];
+	        this.title = source["title"];
+	        this.authType = source["authType"];
+	        this.hasCredential = source["hasCredential"];
+	        this.diagnosticPath = source["diagnosticPath"];
+	    }
+	}
+	export class ExternalOpenOptions {
+	    requestID: string;
+	    cols: number;
+	    rows: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ExternalOpenOptions(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requestID = source["requestID"];
+	        this.cols = source["cols"];
+	        this.rows = source["rows"];
+	    }
+	}
 	export class HighlightRule {
 	    id: string;
 	    pattern: string;

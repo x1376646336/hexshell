@@ -40,10 +40,14 @@ import {
   ClientLog,
   CloseSession,
   DeleteAsset,
+  DismissExternalLaunch,
   DuplicateAsset,
   ExportAssets,
   Info,
+  OpenExternalSession,
+  OpenPath,
   OpenSession,
+  PendingExternalLaunches,
   PickLocalFiles,
   QuickCmds,
   RecordHistory,
@@ -74,6 +78,7 @@ import AssetEditor from './components/AssetEditor.vue'
 import AuthPromptDialog from './components/AuthPromptDialog.vue'
 import BatchEditDialog from './components/BatchEditDialog.vue'
 import DeployJarDialog from './components/DeployJarDialog.vue'
+import ExternalLaunchDialog from './components/ExternalLaunchDialog.vue'
 import HistoryPopup from './components/HistoryPopup.vue'
 import ImportDialog from './components/ImportDialog.vue'
 import ParamDialog from './components/ParamDialog.vue'
@@ -116,6 +121,7 @@ type Tab = {
   sftpOpen: boolean
   connecting?: boolean
   connectError?: string
+  external?: boolean
 }
 
 type OpeningPane = {
@@ -152,13 +158,20 @@ const closedPanes = ref<Record<string, string>>({})
 
 const editorOpen = ref(false)
 const editing = ref<model.Asset | null>(null)
+const batchMode = ref(false)
 const batchOpen = ref(false)
 const batchIds = ref<string[]>([])
+const batchDeleteOpen = ref(false)
+const batchDeleting = ref(false)
+const batchDeleteError = ref('')
 const importOpen = ref(false)
 const settingsOpen = ref(false)
 const authPrompts = ref<AuthPromptEvent[]>([])
 const authPromptBusy = ref(false)
 const authPromptError = ref('')
+const externalLaunches = ref<model.ExternalLaunchRequest[]>([])
+const externalLaunchBusy = ref(false)
+const externalLaunchError = ref('')
 const quickOpen = ref(false)
 const quickStartNew = ref(false)
 const historyOpen = ref(false)
@@ -245,6 +258,14 @@ const filteredAssets = computed(() => {
     `${a.name} ${a.user} ${a.host} ${a.note}`.toLowerCase().includes(needle),
   )
 })
+const batchSelectedAssets = computed(() => {
+  const selected = new Set(batchIds.value)
+  return assets.value.filter((asset) => selected.has(asset.id))
+})
+const visibleBatchIds = computed(() => filteredAssets.value.map((asset) => asset.id))
+const allVisibleBatchSelected = computed(
+  () => visibleBatchIds.value.length > 0 && visibleBatchIds.value.every((id) => batchIds.value.includes(id)),
+)
 
 const connectionsCollapsed = ref(false)
 const collapsedGroups = ref<Record<string, boolean>>({})
@@ -320,6 +341,91 @@ const activeAsset = computed(() => {
   return tab ? assets.value.find((a) => a.id === tab.assetId) ?? null : null
 })
 const activeAuthPrompt = computed(() => authPrompts.value[0] ?? null)
+const activeExternalLaunch = computed(() => externalLaunches.value[0] ?? null)
+
+function enqueueExternalLaunch(request: model.ExternalLaunchRequest) {
+  if (!request?.id || externalLaunches.value.some((item) => item.id === request.id)) return
+  externalLaunches.value = [...externalLaunches.value, request]
+}
+
+async function cancelExternalLaunch() {
+  const request = activeExternalLaunch.value
+  if (!request || externalLaunchBusy.value) return
+  externalLaunches.value = externalLaunches.value.filter((item) => item.id !== request.id)
+  externalLaunchError.value = ''
+  try {
+    await DismissExternalLaunch(request.id)
+  } catch {
+    // 请求可能已经超时；前端仍应立即关闭不再可用的确认框。
+  }
+}
+
+async function openExternalDiagnostic() {
+  const path = activeExternalLaunch.value?.diagnosticPath
+  if (!path) return
+  try {
+    await OpenPath(path)
+  } catch (e) {
+    externalLaunchError.value = errorText(e)
+  }
+}
+
+async function connectExternalLaunch() {
+  const request = activeExternalLaunch.value
+  if (!request || request.status !== 'ready' || externalLaunchBusy.value) return
+  externalLaunchBusy.value = true
+  externalLaunchError.value = ''
+  // 连接过程可能触发 OTP 弹窗，先移走当前确认框，让认证弹窗可以获得焦点。
+  externalLaunches.value = externalLaunches.value.filter((item) => item.id !== request.id)
+
+  const pendingId = `external-connecting-${request.id}`
+  const pendingTab: Tab = {
+    id: pendingId,
+    assetId: `external:${request.id}`,
+    title: request.title || `${request.user}@${request.host}`,
+    host: request.host,
+    panes: [],
+    layout: 'single',
+    cwd: '',
+    recording: false,
+    recPath: '',
+    sftpOpen: false,
+    connecting: true,
+    connectError: '',
+    external: true,
+  }
+  tabs.value.push(pendingTab)
+  activeTabId.value = pendingId
+  focusedPane.value = ''
+  try {
+    await nextTick()
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+    const session = await OpenExternalSession(new model.ExternalOpenOptions({
+      requestID: request.id,
+      cols: 100,
+      rows: 30,
+    }))
+    if (!tabs.value.includes(pendingTab)) {
+      void CloseSession(session.id).catch(() => {})
+      return
+    }
+    pendingTab.id = session.id
+    pendingTab.assetId = session.assetID
+    pendingTab.title = session.title
+    pendingTab.host = session.host
+    pendingTab.panes = [session.id]
+    pendingTab.connecting = false
+    activeTabId.value = session.id
+    focusedPane.value = session.id
+    toast('info', `已通过堡垒机打开临时会话「${session.title}」`)
+  } catch (e) {
+    tabs.value = tabs.value.filter((tab) => tab !== pendingTab)
+    externalLaunches.value = [request, ...externalLaunches.value]
+    externalLaunchError.value = errorText(e)
+  } finally {
+    externalLaunchBusy.value = false
+  }
+}
 
 function removeAuthPrompt(id: string) {
   authPrompts.value = authPrompts.value.filter((prompt) => prompt.id !== id)
@@ -470,6 +576,8 @@ async function refresh() {
   } finally {
     assetsLoading.value = false
   }
+  const existing = new Set(assets.value.map((asset) => asset.id))
+  batchIds.value = batchIds.value.filter((id) => existing.has(id))
   try {
     quickList.value = await QuickCmds()
   } catch {
@@ -881,7 +989,7 @@ function tabHasLivePane(tab: Tab): boolean {
 }
 
 function tabCanSplit(tab: Tab): boolean {
-  return !tab.connecting && !tab.connectError && !tabHasOpeningPane(tab) && tabHasLivePane(tab)
+  return !tab.external && !tab.connecting && !tab.connectError && !tabHasOpeningPane(tab) && tabHasLivePane(tab)
 }
 
 function paneIsLive(tab: Tab, paneId?: string): boolean {
@@ -893,7 +1001,7 @@ function contextHasLivePane(menu: TabContextMenu): boolean {
 }
 
 function contextCanReconnect(menu: TabContextMenu): boolean {
-  return !menu.tab.connecting && (!menu.paneId || !openingPanes.value[menu.paneId])
+  return !menu.tab.external && !menu.tab.connecting && (!menu.paneId || !openingPanes.value[menu.paneId])
 }
 
 function disconnectTab(tab: Tab) {
@@ -1411,10 +1519,105 @@ async function exportAssets() {
   }
 }
 
-function openBatch() {
-  const ids = selectedAsset.value ? [selectedAsset.value] : assets.value.map((a) => a.id)
-  batchIds.value = ids
+function toggleBatchMode() {
+  if (batchMode.value) {
+    exitBatchMode()
+    return
+  }
+  batchMode.value = true
+  batchIds.value = []
+  connectionsCollapsed.value = false
+}
+
+function exitBatchMode() {
+  batchMode.value = false
+  batchOpen.value = false
+  batchDeleteOpen.value = false
+  batchDeleteError.value = ''
+  batchIds.value = []
+}
+
+function toggleBatchAsset(id: string) {
+  batchIds.value = batchIds.value.includes(id)
+    ? batchIds.value.filter((item) => item !== id)
+    : [...batchIds.value, id]
+}
+
+function toggleVisibleBatchAssets() {
+  const visible = new Set(visibleBatchIds.value)
+  if (allVisibleBatchSelected.value) {
+    batchIds.value = batchIds.value.filter((id) => !visible.has(id))
+    return
+  }
+  batchIds.value = Array.from(new Set([...batchIds.value, ...visibleBatchIds.value]))
+}
+
+function handleAssetAction(asset: model.Asset) {
+  if (batchMode.value) {
+    toggleBatchAsset(asset.id)
+    return
+  }
+  void openAsset(asset)
+}
+
+function openBatchEdit() {
+  if (!batchIds.value.length) {
+    toast('error', '请先选择要修改的连接')
+    return
+  }
   batchOpen.value = true
+}
+
+function askBatchDelete() {
+  if (!batchIds.value.length) {
+    toast('error', '请先选择要删除的连接')
+    return
+  }
+  batchDeleteError.value = ''
+  batchDeleteOpen.value = true
+}
+
+async function confirmBatchDelete() {
+  if (batchDeleting.value) return
+  const selected = batchSelectedAssets.value
+  const activeNames = selected
+    .filter((asset) => tabs.value.some(
+      (tab) => tab.assetId === asset.id && tab.panes.some((pane) => !closedPanes.value[pane]),
+    ))
+    .map((asset) => asset.name)
+  if (activeNames.length) {
+    batchDeleteError.value = `以下连接仍有活动会话，请先关闭：${activeNames.join('、')}`
+    return
+  }
+
+  batchDeleting.value = true
+  batchDeleteError.value = ''
+  let deleted = 0
+  const failed: string[] = []
+  for (const asset of selected) {
+    try {
+      await DeleteAsset(asset.id)
+      deleted++
+    } catch {
+      failed.push(asset.name)
+    }
+  }
+  await refresh()
+  batchDeleting.value = false
+  if (failed.length) {
+    batchDeleteError.value = `已删除 ${deleted} 个连接；删除失败：${failed.join('、')}`
+    return
+  }
+  batchDeleteOpen.value = false
+  toast('info', `已删除 ${deleted} 个连接`)
+  exitBatchMode()
+}
+
+async function onBatchEditDone(changed: number) {
+  batchOpen.value = false
+  await refresh()
+  toast('info', `已修改 ${changed} 个连接`)
+  exitBatchMode()
 }
 
 function toggleRecordingEvent(event: RecordingEvent) {
@@ -1459,6 +1662,15 @@ onMounted(async () => {
     return
   }
   runtimeUnavailable.value = false
+  // 先监听再读取待处理队列，避免初始化窗口期间到达的外部请求丢失。
+  eventOffs.push(EventsOn('external:launch', (request: model.ExternalLaunchRequest) => {
+    enqueueExternalLaunch(request)
+  }))
+  try {
+    for (const request of await PendingExternalLaunches()) enqueueExternalLaunch(request)
+  } catch {
+    // 外部集成是可选能力，不影响正常启动和已有连接。
+  }
   try {
     info.value = await Info()
   } catch {
@@ -1760,7 +1972,12 @@ async function verifyDropRouting(panelDir: string) {
           <button class="btn ghost" title="新建分类" @click="categoryOpen = true"><FolderPlus :size="13" />新分类</button>
           <button class="btn ghost" title="导入连接" @click="importOpen = true"><Upload :size="13" />导入</button>
           <button class="btn ghost" title="导出连接" @click="exportAssets"><Download :size="13" />导出</button>
-          <button class="btn ghost" title="批量管理连接" @click="openBatch"><SlidersHorizontal :size="13" />批量</button>
+          <button
+            class="btn ghost"
+            :class="{ on: batchMode }"
+            :title="batchMode ? '退出批量管理' : '批量管理连接'"
+            @click="toggleBatchMode"
+          ><SlidersHorizontal :size="13" />{{ batchMode ? '退出' : '批量' }}</button>
         </div>
       </div>
 
@@ -1769,6 +1986,23 @@ async function verifyDropRouting(panelDir: string) {
         <input ref="connectionSearchInput" v-model="search" class="search" aria-label="搜索连接" placeholder="搜索连接/主机/IP" />
         <SlidersHorizontal :size="13" class="search-filter" />
       </div>
+
+      <section v-if="batchMode" class="batch-selection" aria-label="批量管理">
+        <div class="batch-selection-head">
+          <strong>已选择 {{ batchIds.length }} 项</strong>
+          <button type="button" @click="toggleVisibleBatchAssets">
+            {{ allVisibleBatchSelected ? '取消全选' : '全选当前' }}
+          </button>
+        </div>
+        <div class="batch-selection-actions">
+          <button type="button" class="btn ghost" :disabled="!batchIds.length" @click="openBatchEdit">
+            <Pencil :size="13" />批量修改
+          </button>
+          <button type="button" class="btn ghost danger-outline" :disabled="!batchIds.length" @click="askBatchDelete">
+            <Trash2 :size="13" />批量删除
+          </button>
+        </div>
+      </section>
 
       <div class="list">
         <button class="connections-heading" type="button" @click="toggleAllAssetGroups">
@@ -1790,15 +2024,27 @@ async function verifyDropRouting(panelDir: string) {
                 v-for="asset in group.assets"
                 :key="asset.id"
                 class="asset"
-                :class="{ selected: asset.id === selectedAsset, opening: asset.id === openingAssetId }"
+                :class="{
+                  selected: !batchMode && asset.id === selectedAsset,
+                  'batch-selected': batchMode && batchIds.includes(asset.id),
+                  opening: !batchMode && asset.id === openingAssetId,
+                }"
                 :aria-busy="asset.id === openingAssetId"
-                role="button"
-                tabindex="0"
-                @click="openAsset(asset)"
-                @keydown.enter="openAsset(asset)"
-                @keydown.space.prevent="openAsset(asset)"
+                :role="batchMode ? undefined : 'button'"
+                :tabindex="batchMode ? -1 : 0"
+                @click="handleAssetAction(asset)"
+                @keydown.enter="handleAssetAction(asset)"
+                @keydown.space.prevent="handleAssetAction(asset)"
               >
-                <span class="dot" :style="{ background: asset.color || ENV_COLORS[asset.environment] || '#667085' }"></span>
+                <input
+                  v-if="batchMode"
+                  class="batch-checkbox"
+                  type="checkbox"
+                  :checked="batchIds.includes(asset.id)"
+                  :aria-label="`选择 ${asset.name}`"
+                  @click.stop="toggleBatchAsset(asset.id)"
+                />
+                <span v-else class="dot" :style="{ background: asset.color || ENV_COLORS[asset.environment] || '#667085' }"></span>
                 <div class="asset-main">
                   <div class="asset-name">{{ asset.name }}</div>
                   <div class="asset-sub">
@@ -1807,7 +2053,7 @@ async function verifyDropRouting(panelDir: string) {
                   </div>
                 </div>
                 <span class="badge" :class="`env-${asset.environment || 'none'}`">{{ envLabel(asset.environment) }}</span>
-                <div class="asset-side">
+                <div v-if="!batchMode" class="asset-side">
                   <button class="mini icon-only" title="编辑" @click.stop="startEdit(asset)"><Pencil :size="12" /></button>
                   <button class="mini icon-only" title="复制" @click.stop="duplicate(asset)"><Copy :size="12" /></button>
                   <button
@@ -2002,13 +2248,22 @@ async function verifyDropRouting(panelDir: string) {
                 @notice="(msg: string) => toast('error', msg)"
                 @feedback="(msg: string) => toast('info', msg)"
               />
-              <div v-if="closedPanes[pane]" class="overlay">
+              <div
+                v-if="closedPanes[pane]"
+                class="overlay session-ended-overlay"
+                role="dialog"
+                aria-modal="true"
+                :aria-labelledby="`session-ended-title-${pane}`"
+                @pointerdown.stop
+                @mousedown.stop
+                @click.stop
+              >
                 <div class="overlay-card">
-                  <div class="overlay-title">会话已结束</div>
+                  <div :id="`session-ended-title-${pane}`" class="overlay-title">会话已结束</div>
                   <div class="overlay-reason">{{ closedPanes[pane] }}</div>
                   <div class="overlay-actions">
-                    <button class="btn primary" @click="reconnectTab(tab)">重新连接</button>
-                    <button class="btn ghost" @click="closePane(tab, pane)">关闭窗格</button>
+                    <button v-if="!tab.external" type="button" class="btn primary" @click="reconnectTab(tab)">重新连接</button>
+                    <button type="button" class="btn ghost" @click="closePane(tab, pane)">关闭窗格</button>
                   </div>
                 </div>
               </div>
@@ -2068,7 +2323,7 @@ async function verifyDropRouting(panelDir: string) {
             <h2>连接失败</h2>
             <p>{{ activeTab.connectError }}</p>
             <div class="connection-actions">
-              <button class="btn primary" @click="reconnectTab(activeTab)">重新连接</button>
+              <button v-if="!activeTab.external" class="btn primary" @click="reconnectTab(activeTab)">重新连接</button>
               <button class="btn ghost" @click="closeTab(activeTab)">关闭</button>
             </div>
           </div>
@@ -2131,7 +2386,12 @@ async function verifyDropRouting(panelDir: string) {
       @saved="onAssetSaved"
       @cancel="editorOpen = false"
     />
-    <BatchEditDialog v-if="batchOpen" :ids="batchIds" @close="batchOpen = false" @done="refresh" />
+    <BatchEditDialog
+      v-if="batchOpen"
+      :ids="batchIds"
+      @close="batchOpen = false"
+      @done="onBatchEditDone"
+    />
     <ImportDialog v-if="importOpen" @close="importOpen = false" @done="refresh" />
     <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" @saved="loadSettings" />
     <Teleport to="body">
@@ -2190,7 +2450,7 @@ async function verifyDropRouting(panelDir: string) {
           <button role="menuitem" @click="runTabContextAction('copy-host')">
             <Clipboard :size="14" /><span>复制 Host</span>
           </button>
-          <button role="menuitem" @click="runTabContextAction('edit')">
+          <button role="menuitem" :disabled="tabContextMenu.tab.external" @click="runTabContextAction('edit')">
             <Pencil :size="14" /><span>编辑连接</span>
           </button>
           <div class="tab-context-separator"></div>
@@ -2309,6 +2569,15 @@ async function verifyDropRouting(panelDir: string) {
       @submit="submitAuthPrompt"
       @cancel="cancelAuthPrompt"
     />
+    <ExternalLaunchDialog
+      v-if="activeExternalLaunch"
+      :request="activeExternalLaunch"
+      :busy="externalLaunchBusy"
+      :error="externalLaunchError"
+      @connect="connectExternalLaunch"
+      @cancel="cancelExternalLaunch"
+      @diagnostic="openExternalDiagnostic"
+    />
 
     <div v-if="categoryOpen" class="modal-backdrop">
       <form class="small-modal category-modal" @submit.prevent="createCategory">
@@ -2338,6 +2607,25 @@ async function verifyDropRouting(panelDir: string) {
         <div class="small-foot">
           <button class="btn ghost" @click="batchCmdOpen = false">取消</button>
           <button class="btn primary" :disabled="!broadcastTargets.length" @click="sendBatchCommand">发送</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="batchDeleteOpen" class="modal-backdrop">
+      <div class="small-modal batch-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="batch-delete-title">
+        <h2 id="batch-delete-title">批量删除连接</h2>
+        <p class="hint">
+          确定删除选中的 <strong>{{ batchSelectedAssets.length }}</strong> 个连接吗？连接配置、隧道和已保存的凭据会一并删除，此操作无法撤销。
+        </p>
+        <div class="batch-delete-names">
+          <span v-for="asset in batchSelectedAssets" :key="asset.id">{{ asset.name }}</span>
+        </div>
+        <p v-if="batchDeleteError" class="category-error" role="alert">{{ batchDeleteError }}</p>
+        <div class="small-foot">
+          <button class="btn ghost" type="button" :disabled="batchDeleting" @click="batchDeleteOpen = false">取消</button>
+          <button class="btn danger" type="button" :disabled="batchDeleting" @click="confirmBatchDelete">
+            {{ batchDeleting ? '正在删除…' : '确认删除' }}
+          </button>
         </div>
       </div>
     </div>
@@ -2392,6 +2680,11 @@ async function verifyDropRouting(panelDir: string) {
   gap: 4px;
   font-size: 10.5px;
 }
+.side-row .btn.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
 .search-wrap {
   display: flex;
   align-items: center;
@@ -2402,6 +2695,54 @@ async function verifyDropRouting(panelDir: string) {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   color: var(--muted);
+}
+.batch-selection {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.batch-selection-head {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.batch-selection-head strong {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.batch-selection-head button {
+  padding: 2px 0;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.batch-selection-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.batch-selection-actions .btn {
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 7px;
+  font-size: 11px;
+}
+.batch-selection-actions .danger-outline:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+.batch-selection-actions .danger-outline:hover:not(:disabled) {
+  background: var(--danger-soft);
 }
 .search {
   flex: 1;
@@ -2739,6 +3080,18 @@ async function verifyDropRouting(panelDir: string) {
   color: var(--text);
   font-size: 12px;
 }
+.asset.batch-selected {
+  background: var(--accent-soft);
+  border-color: rgba(47, 143, 255, 0.48);
+}
+.batch-checkbox {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
 .quick-menu-state .btn {
   display: inline-flex;
   align-items: center;
@@ -3071,6 +3424,32 @@ async function verifyDropRouting(panelDir: string) {
 }
 .close-confirm-modal {
   border-color: rgba(224, 108, 117, 0.48);
+}
+.batch-delete-modal {
+  border-color: var(--danger-border);
+}
+.batch-delete-names {
+  max-height: 150px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow: auto;
+  padding: 9px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.batch-delete-names span {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 7px;
+  color: var(--muted-strong);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .small-modal h2 {
   margin: 0 0 6px;

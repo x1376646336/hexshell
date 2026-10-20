@@ -69,12 +69,8 @@ const form = reactive<FormState>({
 
 const error = ref('')
 const running = ref(false)
-const changed = ref<number | null>(null)
 
 const count = computed(() => props.ids.length)
-const remaining = computed(() =>
-  changed.value === null ? 0 : Math.max(props.ids.length - changed.value, 0),
-)
 
 function num(value: unknown, fallback = 0): number {
   if (typeof value === 'number') return Number.isFinite(value) ? value : fallback
@@ -124,7 +120,6 @@ function buildPatch(): model.AssetInput {
 
 async function apply() {
   error.value = ''
-  changed.value = null
   const timeout = num(form.timeout)
   if (timeout < 0 || timeout > 3600) {
     error.value = '连接超时必须在 1-3600 秒之间（留空表示不修改）'
@@ -138,16 +133,13 @@ async function apply() {
   running.value = true
   try {
     const patch = buildPatch()
-    changed.value = await BatchUpdateAssets([...props.ids], patch)
+    const changed = await BatchUpdateAssets([...props.ids], patch)
+    emit('done', changed)
   } catch (e) {
     error.value = errorText(e)
   } finally {
     running.value = false
   }
-}
-
-function finish() {
-  emit('done', changed.value ?? 0)
 }
 
 function close() {
@@ -246,19 +238,14 @@ function close() {
           <small class="hint">会覆盖这些连接在 macOS 钥匙串中已保存的口令</small>
         </label>
 
-        <p v-if="changed !== null" class="banner ok">
-          已更新 {{ changed }} 个连接。其余 {{ remaining }} 个可能不存在或写入失败。
-        </p>
-
         <p v-if="error" class="banner error">{{ error }}</p>
       </div>
 
       <footer class="modal-foot">
         <button class="btn ghost" :disabled="running" @click="close">取消</button>
-        <button class="btn" :disabled="running" @click="apply">
-          {{ running ? '应用中…' : '应用修改' }}
+        <button class="btn primary" :disabled="running" @click="apply">
+          {{ running ? '保存中…' : '保存修改' }}
         </button>
-        <button class="btn primary" :disabled="running || changed === null" @click="finish">完成</button>
       </footer>
     </div>
   </div>

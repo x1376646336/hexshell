@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/menu"
@@ -63,6 +64,7 @@ func newApplicationMenu(app *App) *menu.Menu {
 
 func main() {
 	app := NewApp()
+	app.handleExternalArgs(os.Args[1:], "", "命令行")
 
 	err := wails.Run(&options.App{
 		Title:     "HexShell — SSH 终端",
@@ -75,12 +77,21 @@ func main() {
 		},
 		BackgroundColour: &options.RGBA{R: 18, G: 20, B: 24, A: 1},
 		Menu:             newApplicationMenu(app),
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "com.hexshell.desktop",
+			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
+				app.handleExternalArgs(data.Args, data.WorkingDirectory, "本地兼容适配器")
+			},
+		},
 		Mac: &mac.Options{
 			TitleBar:   mac.TitleBarHiddenInset(),
 			Appearance: mac.DefaultAppearance,
 			About: &mac.AboutInfo{
 				Title:   "关于 HexShell",
 				Message: "HexShell 0.2.0\nmacOS 本地 SSH 客户端",
+			},
+			OnUrlOpen: func(rawURL string) {
+				app.handleExternalURL(rawURL, "URL 协议")
 			},
 		},
 		DragAndDrop: &options.DragAndDrop{

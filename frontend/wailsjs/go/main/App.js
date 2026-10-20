@@ -54,6 +54,10 @@ export function DeployJar(arg1) {
   return window['go']['main']['App']['DeployJar'](arg1);
 }
 
+export function DismissExternalLaunch(arg1) {
+  return window['go']['main']['App']['DismissExternalLaunch'](arg1);
+}
+
 export function DuplicateAsset(arg1) {
   return window['go']['main']['App']['DuplicateAsset'](arg1);
 }
@@ -74,12 +78,20 @@ export function Info() {
   return window['go']['main']['App']['Info']();
 }
 
+export function OpenExternalSession(arg1) {
+  return window['go']['main']['App']['OpenExternalSession'](arg1);
+}
+
 export function OpenPath(arg1) {
   return window['go']['main']['App']['OpenPath'](arg1);
 }
 
 export function OpenSession(arg1) {
   return window['go']['main']['App']['OpenSession'](arg1);
+}
+
+export function PendingExternalLaunches() {
+  return window['go']['main']['App']['PendingExternalLaunches']();
 }
 
 export function PickImportFile() {

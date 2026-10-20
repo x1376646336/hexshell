@@ -99,6 +99,9 @@ textarea,
 select {
   font: inherit;
   -webkit-tap-highlight-color: transparent;
+  /* Wails drag regions use an inherited custom property. Interactive controls
+     must opt out explicitly so a dialog click never becomes a window drag. */
+  --wails-draggable: no-drag;
 }
 
 button:focus-visible,
@@ -750,9 +753,20 @@ button.meta-link:hover {
   background: var(--overlay);
   display: grid;
   place-items: center;
+  pointer-events: auto;
+  --wails-draggable: no-drag;
+}
+
+/* WebGL owns a compositing layer inside the terminal. Give the session dialog
+   an explicit hit-test layer instead of relying on sibling paint order. */
+.session-ended-overlay {
+  z-index: 30;
+  isolation: isolate;
 }
 
 .overlay-card {
+  position: relative;
+  z-index: 1;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);

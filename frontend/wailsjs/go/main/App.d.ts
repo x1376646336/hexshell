@@ -28,6 +28,8 @@ export function DeleteTunnel(arg1:string,arg2:string):Promise<void>;
 
 export function DeployJar(arg1:model.DeployRequest):Promise<model.DeployResult>;
 
+export function DismissExternalLaunch(arg1:string):Promise<void>;
+
 export function DuplicateAsset(arg1:string):Promise<model.Asset>;
 
 export function ExportAssets():Promise<string>;
@@ -38,9 +40,13 @@ export function ImportAssets(arg1:model.ImportOptions):Promise<model.ImportResul
 
 export function Info():Promise<model.AppInfo>;
 
+export function OpenExternalSession(arg1:model.ExternalOpenOptions):Promise<model.SessionInfo>;
+
 export function OpenPath(arg1:string):Promise<void>;
 
 export function OpenSession(arg1:model.OpenOptions):Promise<model.SessionInfo>;
+
+export function PendingExternalLaunches():Promise<Array<model.ExternalLaunchRequest>>;
 
 export function PickImportFile():Promise<string>;
 
