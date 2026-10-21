@@ -80,6 +80,28 @@ func TestReadAdapterEnvelopeDeletesSecureFile(t *testing.T) {
 	}
 }
 
+// 读取失败的交接文件（如权限被改坏）也必须删除：它携带明文凭据，
+// 不能因为一次读取错误就留在临时目录里。
+func TestReadAdapterEnvelopeRemovesUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 读得动 0000 权限的文件，无法模拟读取失败")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "handoff.json")
+	if err := os.WriteFile(path, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAdapterEnvelope(path); err == nil {
+		t.Fatal("unreadable envelope should fail")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("读取失败的交接文件应被删除，stat error: %v", err)
+	}
+}
+
 func TestQueueExternalInputStoresOnlySanitizedDiagnostic(t *testing.T) {
 	app := NewApp()
 	app.dataDir = t.TempDir()

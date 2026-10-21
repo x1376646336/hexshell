@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,9 @@ type Session struct {
 	client  *ssh.Client
 	session *ssh.Session
 	stdin   io.WriteCloser
+	// cleanup comes from connect: it closes the SSH client and, for jump
+	// connections, the bastion client as well.
+	cleanup func()
 
 	mu           sync.Mutex
 	once         sync.Once
@@ -322,6 +326,7 @@ func (m *Manager) Open(cfg Config) (model.SessionInfo, error) {
 		client:  client,
 		session: sess,
 		stdin:   stdin,
+		cleanup: cleanup,
 		cfg:     cfg,
 		codec:   codec,
 		tunnels: map[string]*runningTunnel{},
@@ -375,12 +380,11 @@ func (m *Manager) bootstrap(s *Session) {
 	if s.cfg.WorkDir != "" {
 		commands = append(commands, "cd "+shellQuote(s.cfg.WorkDir)+" 2>/dev/null")
 	}
-	for _, kv := range s.cfg.EnvVars {
-		if strings.TrimSpace(kv.Key) == "" {
-			continue
-		}
-		commands = append(commands, "export "+kv.Key+"="+shellQuote(kv.Value))
+	exports, rejected := envExportCommands(s.cfg.EnvVars)
+	for _, key := range rejected {
+		m.emitLog(s.ID, fmt.Sprintf("已忽略非法环境变量名 %q（只允许 [A-Za-z_][A-Za-z0-9_]*）", key))
 	}
+	commands = append(commands, exports...)
 	// bash/zsh report the working directory over OSC 7 so the SFTP panel can
 	// follow `cd` even when the user has not enabled the separate terminal
 	// enhancement features. The client-side "路径联动" switch decides whether
@@ -393,6 +397,29 @@ func (m *Manager) bootstrap(s *Session) {
 		commands = append(commands, s.cfg.InitialCommand)
 	}
 	_ = m.Write(s.ID, []byte(strings.Join(commands, "; ")+"\n"))
+}
+
+// envKeyPattern is the POSIX portable environment variable name. A name that
+// does not match can turn the generated `export` line into arbitrary command
+// execution: values are shell-quoted, names cannot be.
+var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// envExportCommands renders the configured environment as `export` statements,
+// rejecting names outside the portable set. Rejected names are returned so the
+// caller can tell the user instead of dropping them silently.
+func envExportCommands(vars []model.EnvVar) (commands []string, rejected []string) {
+	for _, kv := range vars {
+		key := strings.TrimSpace(kv.Key)
+		if key == "" {
+			continue
+		}
+		if !envKeyPattern.MatchString(key) {
+			rejected = append(rejected, key)
+			continue
+		}
+		commands = append(commands, "export "+key+"="+shellQuote(kv.Value))
+	}
+	return commands, rejected
 }
 
 func shellQuote(v string) string {
@@ -681,8 +708,16 @@ func (m *Manager) finish(id, reason string) {
 			s.rec = nil
 		}
 		s.recMu.Unlock()
-		_ = s.session.Close()
-		_ = s.client.Close()
+		if s.session != nil {
+			_ = s.session.Close()
+		}
+		// cleanup also closes the bastion client behind a jump connection;
+		// closing only s.client leaked it for the lifetime of the process.
+		if s.cleanup != nil {
+			s.cleanup()
+		} else if s.client != nil {
+			_ = s.client.Close()
+		}
 	})
 	if m.OnClosed != nil {
 		m.OnClosed(model.SessionClosedEvent{SessionID: id, Reason: reason})
@@ -908,12 +943,17 @@ func newCodec(charset string) (*codec, error) {
 // ---------- OSC 7 parsing ----------
 
 // oscParser extracts OSC 7 working-directory reports from the output stream,
-// tolerating sequences that are split across reads.
+// tolerating sequences that are split across reads. stdout and stderr are
+// pumped by separate goroutines that feed the same parser, so feed must be
+// safe for concurrent use.
 type oscParser struct {
+	mu   sync.Mutex
 	tail []byte
 }
 
 func (p *oscParser) feed(chunk []byte) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	data := append(p.tail, chunk...)
 	var paths []string
 	const prefix = "\x1b]7;"

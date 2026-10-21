@@ -79,7 +79,7 @@ case "$mode" in
     "$WAILS_BIN" dev
     ;;
   test)
-    go test ./... -count=1
+    go test -race ./... -count=1
     ;;
   app)
     # Rebuild and relaunch the packaged app.

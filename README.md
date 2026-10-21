@@ -167,7 +167,7 @@ SFTP-SUDO 的提权通道也开启了同样的并发支持。
 ## 测试
 
 ```bash
-go test ./... -count=1
+go test -race ./... -count=1
 ```
 
 - `internal/sshx`：进程内 SSH 服务器（支持 shell、SFTP 子系统、direct-tcpip），覆盖

@@ -236,14 +236,19 @@ func replaceKnownHost(path, hostname string, key ssh.PublicKey) error {
 	return os.WriteFile(path, []byte(strings.Join(kept, "\n")+"\n"), 0o600)
 }
 
-func buildAuth(authType model.AuthType, user, keyPath, secret, agentSocket string, interactive bool, prompt ssh.KeyboardInteractiveChallenge) ([]ssh.AuthMethod, error) {
+// buildAuth turns the resolved credentials into SSH auth methods. The returned
+// closer releases auxiliary connections (the ssh-agent socket) and is non-nil
+// on success; call it once the handshake is done, because signing happens
+// during authentication only.
+func buildAuth(authType model.AuthType, user, keyPath, secret, agentSocket string, interactive bool, prompt ssh.KeyboardInteractiveChallenge) ([]ssh.AuthMethod, func(), error) {
 	var auths []ssh.AuthMethod
+	closer := func() {}
 
 	switch authType {
 	case model.AuthNone:
 		// Devices such as switches may accept the initial "none" attempt; the
 		// SSH client sends it before any configured method.
-		return nil, nil
+		return nil, closer, nil
 
 	case model.AuthAgent:
 		sock := strings.TrimSpace(agentSocket)
@@ -251,23 +256,24 @@ func buildAuth(authType model.AuthType, user, keyPath, secret, agentSocket strin
 			sock = os.Getenv("SSH_AUTH_SOCK")
 		}
 		if sock == "" {
-			return nil, errors.New("SSH_AUTH_SOCK 未设置，无法使用 ssh-agent")
+			return nil, nil, errors.New("SSH_AUTH_SOCK 未设置，无法使用 ssh-agent")
 		}
 		conn, err := net.Dial("unix", sock)
 		if err != nil {
-			return nil, fmt.Errorf("连接 ssh-agent: %w", err)
+			return nil, nil, fmt.Errorf("连接 ssh-agent: %w", err)
 		}
 		ag := agent.NewClient(conn)
 		auths = append(auths, ssh.PublicKeysCallback(ag.Signers))
+		closer = func() { _ = conn.Close() }
 
 	case model.AuthPrivateKey:
 		path := expandHome(keyPath)
 		if path == "" {
-			return nil, errors.New("私钥路径为空")
+			return nil, nil, errors.New("私钥路径为空")
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("读取私钥 %s: %w", path, err)
+			return nil, nil, fmt.Errorf("读取私钥 %s: %w", path, err)
 		}
 		var signer ssh.Signer
 		if secret != "" {
@@ -278,15 +284,15 @@ func buildAuth(authType model.AuthType, user, keyPath, secret, agentSocket strin
 		if err != nil {
 			var missing *ssh.PassphraseMissingError
 			if errors.As(err, &missing) {
-				return nil, errors.New("私钥已加密，请填写私钥密码")
+				return nil, nil, errors.New("私钥已加密，请填写私钥密码")
 			}
-			return nil, fmt.Errorf("解析私钥: %w", err)
+			return nil, nil, fmt.Errorf("解析私钥: %w", err)
 		}
 		auths = append(auths, ssh.PublicKeys(signer))
 
 	default: // password
 		if secret == "" && !interactive {
-			return nil, errors.New("密码为空")
+			return nil, nil, errors.New("密码为空")
 		}
 		if secret != "" {
 			auths = append(auths, ssh.Password(secret))
@@ -301,7 +307,7 @@ func buildAuth(authType model.AuthType, user, keyPath, secret, agentSocket strin
 		}
 		auths = append(auths, ssh.KeyboardInteractive(prompt))
 	}
-	return auths, nil
+	return auths, closer, nil
 }
 
 func expandHome(p string) string {
@@ -371,10 +377,13 @@ func dialFunc(cfg Config, jumpRec **ssh.Client) (func() (net.Conn, error), error
 // key with the same policy as the target.
 func dialBastion(cfg Config, timeout time.Duration) (*ssh.Client, error) {
 	jump := cfg.Jump
-	auths, err := buildAuth(jump.AuthType, jump.User, jump.PrivateKeyPath, jump.Secret, jump.AgentSocket, jump.InteractiveAuth, jump.AuthPrompt)
+	auths, closeAuth, err := buildAuth(jump.AuthType, jump.User, jump.PrivateKeyPath, jump.Secret, jump.AgentSocket, jump.InteractiveAuth, jump.AuthPrompt)
 	if err != nil {
 		return nil, fmt.Errorf("跳板机认证配置: %w", err)
 	}
+	// Authentication (including agent signing) finishes inside the handshake,
+	// so the agent socket can go as soon as this function returns.
+	defer closeAuth()
 	rec := &hostKeyRecorder{}
 	cb, err := hostKeyCallback(cfg, rec, "跳板机 ")
 	if err != nil {
@@ -419,10 +428,14 @@ type handshakeResult struct {
 
 // connect performs dialing plus the SSH handshake and returns a client.
 func connect(cfg Config, rec *hostKeyRecorder) (*ssh.Client, *handshakeResult, func(), error) {
-	auths, err := buildAuth(cfg.AuthType, cfg.User, cfg.PrivateKeyPath, cfg.Secret, cfg.AgentSocket, cfg.InteractiveAuth, cfg.AuthPrompt)
+	auths, closeAuth, err := buildAuth(cfg.AuthType, cfg.User, cfg.PrivateKeyPath, cfg.Secret, cfg.AgentSocket, cfg.InteractiveAuth, cfg.AuthPrompt)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Authentication (including agent signing) finishes inside the handshake,
+	// so the agent socket can go as soon as this function returns. Without
+	// this every connection attempt leaked one file descriptor.
+	defer closeAuth()
 	cb, err := hostKeyCallback(cfg, rec, "")
 	if err != nil {
 		return nil, nil, nil, err

@@ -132,11 +132,11 @@ func readAdapterEnvelope(path string) (adapterEnvelope, error) {
 		return envelope, errors.New("交接文件权限不安全")
 	}
 	raw, err := os.ReadFile(path)
+	// 凭据只通过一次性文件进入进程；无论读取成败都不留在临时目录。
+	_ = os.Remove(path)
 	if err != nil {
 		return envelope, err
 	}
-	// 凭据只通过一次性文件进入进程，读取后立即删除，避免留在临时目录。
-	_ = os.Remove(path)
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return envelope, errors.New("交接文件格式无效")
 	}
