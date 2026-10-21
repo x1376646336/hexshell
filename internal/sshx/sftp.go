@@ -133,7 +133,10 @@ func (m *Manager) SFTPSudo(id, password, serverCommand string) error {
 		return fmt.Errorf("发送 sudo 密码失败: %w", err)
 	}
 
-	client, err := sftp.NewClientPipe(stdout, stdin)
+	client, err := sftp.NewClientPipe(stdout, stdin,
+		sftp.UseConcurrentReads(true),
+		sftp.UseConcurrentWrites(true),
+	)
 	if err != nil {
 		_ = sess.Close()
 		if msg := strings.TrimSpace(stderrText.String()); msg != "" {
@@ -516,33 +519,6 @@ func (m *Manager) emitFileOperation(event model.FileOperationProgress) {
 	}
 }
 
-// progressWriter reports transfer progress with light throttling.
-type progressWriter struct {
-	w         io.Writer
-	total     int64
-	current   int64
-	last      time.Time
-	name      string
-	direction string
-	sessionID string
-	src       string
-	dst       string
-	emit      func(model.TransferProgress)
-}
-
-func (p *progressWriter) Write(b []byte) (int, error) {
-	n, err := p.w.Write(b)
-	p.current += int64(n)
-	if p.emit != nil && (time.Since(p.last) > 300*time.Millisecond || p.current == p.total) {
-		p.last = time.Now()
-		p.emit(model.TransferProgress{
-			Name: p.name, Direction: p.direction, Current: p.current, Total: p.total,
-			SessionID: p.sessionID, SrcPath: p.src, DstPath: p.dst,
-		})
-	}
-	return n, err
-}
-
 func (m *Manager) emitTransfer(p model.TransferProgress) {
 	if m.OnTransfer != nil {
 		m.OnTransfer(p)
@@ -613,10 +589,14 @@ func (m *Manager) SFTPDownload(id, remotePath, localDir string) (model.SyncRecor
 }
 
 func downloadFile(m *Manager, client *sftp.Client, sessionID, remotePath, localPath string, size int64) (int64, error) {
-	m.emitTransfer(model.TransferProgress{
-		SessionID: sessionID, Name: path.Base(remotePath), Direction: "download",
-		SrcPath: remotePath, DstPath: localPath, Current: 0, Total: size,
-	})
+	pr := &transferProgress{
+		meta: model.TransferProgress{
+			SessionID: sessionID, Name: path.Base(remotePath), Direction: "download",
+			SrcPath: remotePath, DstPath: localPath, Total: size,
+		},
+		emit: m.emitTransfer,
+	}
+	pr.flush()
 	src, err := client.Open(remotePath)
 	if err != nil {
 		return 0, fmt.Errorf("打开远端文件失败: %w", err)
@@ -630,15 +610,20 @@ func downloadFile(m *Manager, client *sftp.Client, sessionID, remotePath, localP
 	if err != nil {
 		return 0, fmt.Errorf("创建本地文件失败: %w", err)
 	}
-	pw := &progressWriter{
-		w: dst, total: size, name: path.Base(remotePath), direction: "download",
-		sessionID: sessionID, src: remotePath, dst: localPath, emit: m.emitTransfer,
-	}
-	written, err := io.Copy(pw, src)
+	written, err := transferThrough(dst, src, size, pr, func() (transferTarget, error) {
+		// 回退单流前丢弃半截文件（Create 截断），重传从头开始。
+		_ = dst.Close()
+		f, createErr := os.Create(tmp)
+		if createErr != nil {
+			return nil, createErr
+		}
+		dst = f
+		return f, nil
+	})
 	closeErr := dst.Close()
 	if err != nil {
 		os.Remove(tmp)
-		return written, fmt.Errorf("下载中断: %w", err)
+		return written, err
 	}
 	if closeErr != nil {
 		os.Remove(tmp)
@@ -743,10 +728,14 @@ func (m *Manager) SFTPUpload(id, localPath, remoteDir string, overwrite bool) (m
 }
 
 func uploadFile(m *Manager, client *sftp.Client, sessionID, localPath, remotePath string, size int64, overwrite bool) (int64, error) {
-	m.emitTransfer(model.TransferProgress{
-		SessionID: sessionID, Name: path.Base(remotePath), Direction: "upload",
-		SrcPath: localPath, DstPath: remotePath, Current: 0, Total: size,
-	})
+	pr := &transferProgress{
+		meta: model.TransferProgress{
+			SessionID: sessionID, Name: path.Base(remotePath), Direction: "upload",
+			SrcPath: localPath, DstPath: remotePath, Total: size,
+		},
+		emit: m.emitTransfer,
+	}
+	pr.flush()
 	if !overwrite {
 		if _, err := client.Stat(remotePath); err == nil {
 			return 0, fmt.Errorf("远端已存在 %s", remotePath)
@@ -763,18 +752,24 @@ func uploadFile(m *Manager, client *sftp.Client, sessionID, localPath, remotePat
 	if err != nil {
 		return 0, fmt.Errorf("创建远端文件失败: %w", err)
 	}
-	pw := &progressWriter{
-		w: dst, total: size, name: path.Base(remotePath), direction: "upload",
-		sessionID: sessionID, src: localPath, dst: remotePath, emit: m.emitTransfer,
-	}
-	written, err := io.Copy(pw, src)
+	written, err := transferThrough(dst, src, size, pr, func() (transferTarget, error) {
+		// 回退单流前丢弃半截文件（Create 会截断），重传从头开始。
+		_ = dst.Close()
+		f, createErr := client.Create(tmp)
+		if createErr != nil {
+			_ = client.Remove(tmp)
+			return nil, createErr
+		}
+		dst = f
+		return f, nil
+	})
 	if err != nil {
-		dst.Close()
-		client.Remove(tmp)
-		return written, fmt.Errorf("上传中断: %w", err)
+		_ = dst.Close()
+		_ = client.Remove(tmp)
+		return written, err
 	}
 	if err := dst.Close(); err != nil {
-		client.Remove(tmp)
+		_ = client.Remove(tmp)
 		return written, err
 	}
 	if overwrite {
