@@ -178,6 +178,7 @@ else
 fi
 check "drop inside the panel routed to its directory: true" "拖拽落点=SFTP 面板 → 上传到面板当前目录"
 check "drop outside the panel routed to the terminal directory: true" "拖拽落点=终端区域 → 上传到 shell 当前目录"
+check "paste upload landed in the panel directory: true" "粘贴上传：⌘V 把剪贴板文件传到面板当前目录"
 check "SFTP-SUDO OK" "SFTP-SUDO 提权：以 root 运行 SFTP 子系统并可列目录"
 if grep -q "SUDO password line received=true" "${SERVER_LOG}"; then
   echo "  ✅ 提权通道的第一行确实是 sudo 密码（协议未被污染）"

@@ -1,15 +1,15 @@
 export namespace model {
-
+	
 	export class AppInfo {
 	    version: string;
 	    dataDir: string;
 	    assetsPath: string;
 	    knownHostsPath: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new AppInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.version = source["version"];
@@ -30,7 +30,7 @@ export namespace model {
 	    disabled: boolean;
 	    note: string;
 	    color: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Tunnel(source);
 	    }
@@ -382,11 +382,11 @@ export namespace model {
 	    authType: string;
 	    hasCredential: boolean;
 	    diagnosticPath: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ExternalLaunchRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -407,11 +407,11 @@ export namespace model {
 	    requestID: string;
 	    cols: number;
 	    rows: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ExternalOpenOptions(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.requestID = source["requestID"];

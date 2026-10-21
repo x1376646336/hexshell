@@ -6,6 +6,7 @@ import {
   ArchiveRestore,
   CircleAlert,
   CircleCheck,
+  ClipboardPaste,
   Database,
   File,
   FileArchive,
@@ -44,6 +45,7 @@ import {
 import { model } from '../../wailsjs/go/models'
 import {
   ClearSyncHistory,
+  ClipboardFiles,
   OpenPath,
   PickLocalDir,
   PickLocalFiles,
@@ -1551,9 +1553,87 @@ function onSessionCwd(event: CwdEvent) {
   void goTo(next)
 }
 
+// ---------- paste upload ----------
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable === true
+}
+
+/** file:// URL → 本地路径；不是文件 URL 就返回空。 */
+function fileURLToPath(raw: string): string {
+  try {
+    const url = new URL(raw.trim())
+    if (url.protocol !== 'file:') return ''
+    return decodeURIComponent(url.pathname)
+  } catch {
+    return ''
+  }
+}
+
+/** 浏览器把 file URL 放进 text/uri-list 时，从粘贴事件里直接取本地路径。 */
+function pathsFromPasteEvent(event: ClipboardEvent): string[] {
+  const data = event.clipboardData
+  if (!data) return []
+  return (data.getData('text/uri-list') || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+    .map(fileURLToPath)
+    .filter((p) => !!p)
+}
+
+/**
+ * 粘贴上传：把剪贴板里的本地文件传到面板当前目录。
+ *
+ * Finder 复制的文件在 DOM 粘贴事件里通常只剩文件名文本，真实清单由 Go 侧读
+ * NSPasteboard（ClipboardFiles）得到；事件里能直接看到 file URL 时优先用它。
+ * 合成事件（自检）不读系统剪贴板，否则会随机上传用户剪贴板里的东西。
+ */
+async function pasteUpload(event?: ClipboardEvent): Promise<void> {
+  if (!props.sessionId || uploadBusy.value || pathBusy.value) return
+  if (tab.value !== 'files') return
+  let paths = event ? pathsFromPasteEvent(event) : []
+  if (paths.length === 0) {
+    if (event && !event.isTrusted) return
+    try {
+      paths = (await ClipboardFiles()) ?? []
+    } catch (e) {
+      fail(e, '读取剪贴板')
+      return
+    }
+  }
+  if (paths.length === 0) {
+    if (!event) fail('剪贴板里没有可上传的文件', '粘贴上传')
+    return
+  }
+  await uploadSelectedPaths(paths)
+}
+
+function onPaste(event: ClipboardEvent) {
+  if (isEditableTarget(event.target) || tab.value !== 'files') return
+  const paths = pathsFromPasteEvent(event)
+  if (paths.length > 0) {
+    event.preventDefault()
+    void uploadSelectedPaths(paths)
+    return
+  }
+  // 菜单栏「粘贴」只给事件不给快捷键；文件可能只在系统剪贴板里，交给兜底路径。
+  if (event.isTrusted) void pasteUpload(event)
+}
+
 // ---------- keyboard ----------
 
 function onKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'v') {
+    // 输入框里粘贴的是文本；别处粘贴文件。
+    if (!isEditableTarget(event.target)) {
+      event.preventDefault()
+      void pasteUpload()
+    }
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     // Innermost surface first: dialogs, then the panel itself.
@@ -1603,6 +1683,7 @@ function onKeydown(event: KeyboardEvent) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('paste', onPaste)
   unsubscribers.push(EventsOn('sftp:progress', (event: TransferProgressEvent) => onProgress(event)))
   unsubscribers.push(EventsOn('sftp:operation-progress', (event: FileOperationProgressEvent) => onFileOperationProgress(event)))
   unsubscribers.push(EventsOn('session:cwd', (event: CwdEvent) => onSessionCwd(event)))
@@ -1626,6 +1707,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (uploadConflict.value) chooseUploadConflict('cancel')
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('paste', onPaste)
   stopActivityClock()
   if (cwdSyncTimer !== null) window.clearInterval(cwdSyncTimer)
   cwdSyncTimer = null
@@ -1687,6 +1769,9 @@ onBeforeUnmount(() => {
         </button>
         <button class="btn sm" title="上传文件夹" aria-label="上传文件夹" :disabled="pathBusy || uploadBusy" @click="uploadPicked(true)">
           <FolderUp :size="13" /><span class="responsive-label">上传文件夹</span>
+        </button>
+        <button class="btn sm" title="粘贴上传 (⌘V)" aria-label="粘贴上传" :disabled="pathBusy || uploadBusy" @click="pasteUpload()">
+          <ClipboardPaste :size="13" /><span class="responsive-label">粘贴上传</span>
         </button>
         <button class="btn sm" title="新建目录" aria-label="新建目录" @click="openInline('mkdir')">
           <FolderPlus :size="13" /><span class="responsive-label">新建目录</span>

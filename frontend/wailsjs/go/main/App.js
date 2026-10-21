@@ -30,6 +30,10 @@ export function ClientLog(arg1, arg2) {
   return window['go']['main']['App']['ClientLog'](arg1, arg2);
 }
 
+export function ClipboardFiles() {
+  return window['go']['main']['App']['ClipboardFiles']();
+}
+
 export function CloseSession(arg1) {
   return window['go']['main']['App']['CloseSession'](arg1);
 }

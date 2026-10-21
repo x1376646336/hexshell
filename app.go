@@ -23,6 +23,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"hexshell/internal/model"
+	"hexshell/internal/pasteboard"
 	"hexshell/internal/secret"
 	"hexshell/internal/sshx"
 	"hexshell/internal/store"
@@ -1510,6 +1511,14 @@ func (a *App) PickLocalDir(title string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// ClipboardFiles returns the local files currently copied on the system
+// clipboard (files from Finder, screenshots materialised as temp images).
+// It powers 「粘贴上传」: the web view cannot see the path of a copied file,
+// so the list is read from NSPasteboard instead. Empty when there is none.
+func (a *App) ClipboardFiles() ([]string, error) {
+	return pasteboard.Files()
 }
 
 // SyncHistory lists completed transfers.

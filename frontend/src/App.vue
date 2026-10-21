@@ -1862,8 +1862,36 @@ async function verifySftp() {
     void ClientLog('error', `selftest: verifying the upload failed: ${errorText(e)}`)
   }
 
+  await verifyPasteUpload(dir)
   await verifyDropRouting(dir)
   await verifySudoAndResize(dir)
+}
+
+/**
+ * 粘贴上传：合成一个带 text/uri-list 的粘贴事件，走用户 ⌘V 完全相同的事件
+ * 链路。合成事件 isTrusted=false，处理器不会去读系统剪贴板，因此自检既
+ * 确定、也不会把用户剪贴板里的东西传出去。
+ */
+async function verifyPasteUpload(panelDir: string) {
+  const pane = focusedPane.value
+  const panelEl = document.querySelector('.sftp') as HTMLElement | null
+  if (!pane || !panelEl) {
+    void ClientLog('error', 'selftest: paste upload could not be checked (no panel element)')
+    return
+  }
+  try {
+    const data = new DataTransfer()
+    data.setData('text/uri-list', 'file:///etc/services')
+    panelEl.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    const entries = await SftpList(pane, panelDir)
+    const found = entries.some((entry: any) => entry.name === 'services')
+    void ClientLog(found ? 'info' : 'error', `selftest: paste upload landed in the panel directory: ${found}`)
+  } catch (e) {
+    void ClientLog('error', `selftest: paste upload failed: ${errorText(e)}`)
+  }
 }
 
 /**

@@ -16,6 +16,8 @@ export function ClearSyncHistory():Promise<void>;
 
 export function ClientLog(arg1:string,arg2:string):Promise<void>;
 
+export function ClipboardFiles():Promise<Array<string>>;
+
 export function CloseSession(arg1:string):Promise<void>;
 
 export function CopyID(arg1:string,arg2:boolean):Promise<string>;
