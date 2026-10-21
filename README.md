@@ -179,6 +179,6 @@ go test -race ./... -count=1
 
 ## 已知限制
 
-- 应用图标仍是 Wails 默认图标；构建为 ad-hoc 签名（对外分发需 Developer ID + 公证）
+- 构建为 ad-hoc 签名（对外分发需 Developer ID + 公证）
 - X11 转发、lrzsz/trzsz、`hex-*` 增强命令未实现（见上表）；SFTP-SUDO 已实现并会在提权后真实验证目录访问
 - 分屏仅是同一资产的多个独立会话，不是 xterm 的多路复用
