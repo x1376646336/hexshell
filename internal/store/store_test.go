@@ -274,3 +274,67 @@ func TestStoreSurvivesCorruptFile(t *testing.T) {
 		t.Fatal("expected a parse error rather than silent data loss")
 	}
 }
+
+// 批量接口必须一次写盘就完成同样的增改，且行为与逐条 upsert 一致。
+func TestBatchWritesMatchSingleWrites(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	seed := model.Asset{
+		ID: "id-1", Name: "old", Host: "10.0.0.1", Port: 22, User: "root",
+		AuthType: model.AuthPassword, CreatedAt: "2024-01-01T00:00:00Z", UpdatedAt: "2024-01-01T00:00:00Z",
+	}
+	if err := s.UpsertAsset(seed); err != nil {
+		t.Fatalf("UpsertAsset: %v", err)
+	}
+
+	updated := seed
+	updated.Name = "new"
+	added := model.Asset{
+		ID: "id-2", Name: "second", Host: "10.0.0.2", Port: 22, User: "admin",
+		AuthType: model.AuthPrivateKey, CreatedAt: "2024-01-02T00:00:00Z", UpdatedAt: "2024-01-02T00:00:00Z",
+	}
+	if err := s.UpsertAssetsBatch([]model.Asset{updated, added}); err != nil {
+		t.Fatalf("UpsertAssetsBatch: %v", err)
+	}
+
+	list, err := s.ListAssets()
+	if err != nil {
+		t.Fatalf("ListAssets: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("应有 2 个资产，实际 %d", len(list))
+	}
+	byID := map[string]model.Asset{}
+	for _, a := range list {
+		byID[a.ID] = a
+	}
+	if byID["id-1"].Name != "new" {
+		t.Fatalf("批量更新未生效: %+v", byID["id-1"])
+	}
+	if byID["id-2"].Host != "10.0.0.2" {
+		t.Fatalf("批量新增未生效: %+v", byID["id-2"])
+	}
+
+	recs := []model.SyncRecord{
+		{ID: "r1", Name: "a.bin", Direction: "upload"},
+		{Name: "b.bin", Direction: "download"}, // 缺 ID/At 由 store 补齐
+	}
+	if err := s.AppendSyncBatch(recs); err != nil {
+		t.Fatalf("AppendSyncBatch: %v", err)
+	}
+	got, err := s.ListSync("", 10)
+	if err != nil {
+		t.Fatalf("ListSync: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("应有 2 条传输记录，实际 %d", len(got))
+	}
+	for _, rec := range got {
+		if rec.ID == "" || rec.At == "" {
+			t.Fatalf("批量写入未补齐 ID/At: %+v", rec)
+		}
+	}
+}

@@ -31,6 +31,9 @@ import (
 
 const version = "0.2.0"
 
+// uploadWorkers is the file-level parallelism of 批量上传。
+const uploadWorkers = 4
+
 // secretAccount returns the keychain account for a kind of secret.
 // "" is the login password / key passphrase, the others are per-feature.
 func secretAccount(assetID, kind string) string {
@@ -520,15 +523,27 @@ func (a *App) TestConnection(assetID string) (model.ConnectTest, error) {
 }
 
 // BatchUpdateAssets applies a patch to several profiles at once (批量配置).
+// Assets are collected and saved in one write: one document rewrite per asset
+// made a large batch noticeably slow.
 func (a *App) BatchUpdateAssets(ids []string, patch model.AssetInput) (int, error) {
 	if err := a.ready(); err != nil {
 		return 0, err
 	}
+	all, err := a.store.ListAssets()
+	if err != nil {
+		return 0, err
+	}
+	byID := make(map[string]model.Asset, len(all))
+	for _, asset := range all {
+		byID[asset.ID] = asset
+	}
 	src := patch.Asset
 	changed := 0
+	updated := make([]model.Asset, 0, len(ids))
+	flush := func() error { return a.store.UpsertAssetsBatch(updated) }
 	for _, id := range ids {
-		asset, err := a.store.GetAsset(id)
-		if err != nil {
+		asset, ok := byID[id]
+		if !ok {
 			continue
 		}
 		if src.AuthType != "" {
@@ -563,23 +578,23 @@ func (a *App) BatchUpdateAssets(ids []string, patch model.AssetInput) (int, erro
 		}
 		if patch.Secret != "" {
 			if err := a.secrets.Set(asset.ID, patch.Secret); err != nil {
+				_ = flush()
 				return changed, err
 			}
 			asset.HasSecret = true
 		}
 		if patch.ProxySecret != "" {
 			if err := a.secrets.Set(secretAccount(asset.ID, "proxy"), patch.ProxySecret); err != nil {
+				_ = flush()
 				return changed, err
 			}
 			asset.Proxy.HasSecret = true
 		}
 		asset.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		if err := a.store.UpsertAsset(asset); err != nil {
-			return changed, err
-		}
+		updated = append(updated, asset)
 		changed++
 	}
-	return changed, nil
+	return changed, flush()
 }
 
 // ---------- import / export ----------
@@ -656,6 +671,7 @@ func (a *App) ImportAssets(opts model.ImportOptions) (model.ImportResult, error)
 
 	existing, _ := a.store.ListAssets()
 	now := time.Now().UTC().Format(time.RFC3339)
+	toImport := make([]model.Asset, 0, len(incoming))
 	for _, asset := range incoming {
 		if asset.Host == "" {
 			result.Skipped++
@@ -697,12 +713,15 @@ func (a *App) ImportAssets(opts model.ImportOptions) (model.ImportResult, error)
 			result.Skipped++
 			continue
 		}
-		if err := a.store.UpsertAsset(asset); err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", asset.Name, err))
-			continue
-		}
-		result.Imported++
+		toImport = append(toImport, asset)
 	}
+	// One document rewrite for the whole batch; per-asset writes made a large
+	// import quadratic.
+	if err := a.store.UpsertAssetsBatch(toImport); err != nil {
+		result.Errors = append(result.Errors, fmt.Sprintf("保存失败: %v", err))
+		return result, nil
+	}
+	result.Imported = len(toImport)
 	return result, nil
 }
 
@@ -1454,6 +1473,12 @@ func (a *App) recordSync(rec model.SyncRecord) {
 	}
 }
 
+func (a *App) recordSyncBatch(recs []model.SyncRecord) {
+	if err := a.store.AppendSyncBatch(recs); err != nil {
+		runtime.LogWarningf(a.ctx, "记录传输历史失败: %v", err)
+	}
+}
+
 // SftpDownload copies a remote file or directory to a local directory.
 func (a *App) SftpDownload(sessionID, remotePath, localDir string) (model.SyncRecord, error) {
 	if err := a.ready(); err != nil {
@@ -1474,21 +1499,44 @@ func (a *App) SftpUpload(sessionID, localPath, remoteDir string, overwrite bool)
 	return rec, err
 }
 
-// SftpUploadMany uploads several selected paths in sequence (批量上传).
+// SftpUploadMany uploads several selected paths with a small worker pool
+// (批量上传) and records the whole batch in one history update. Records keep
+// the input order; the first failure is returned after every path had its
+// chance, so one bad file no longer stalls the rest.
 func (a *App) SftpUploadMany(sessionID string, localPaths []string, remoteDir string, overwrite bool) ([]model.SyncRecord, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
-	out := make([]model.SyncRecord, 0, len(localPaths))
-	for _, p := range localPaths {
-		rec, err := a.ssh.SFTPUpload(sessionID, p, remoteDir, overwrite)
-		a.recordSync(rec)
-		out = append(out, rec)
+	recs := make([]model.SyncRecord, len(localPaths))
+	errs := make([]error, len(localPaths))
+	workers := uploadWorkers
+	if len(localPaths) < workers {
+		workers = len(localPaths)
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				recs[i], errs[i] = a.ssh.SFTPUpload(sessionID, localPaths[i], remoteDir, overwrite)
+			}
+		}()
+	}
+	for i := range localPaths {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	a.recordSyncBatch(recs)
+	for _, err := range errs {
 		if err != nil {
-			return out, err
+			return recs, err
 		}
 	}
-	return out, nil
+	return recs, nil
 }
 
 // PickLocalFiles opens the native picker for files to upload.

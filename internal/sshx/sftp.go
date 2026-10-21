@@ -232,6 +232,7 @@ func (m *Manager) SFTPList(id, dir string) ([]model.SFTPEntry, error) {
 		return nil, fmt.Errorf("读取目录 %s 失败: %w", dir, err)
 	}
 	out := make([]model.SFTPEntry, 0, len(entries))
+	symlinks := make([]int, 0, 8)
 	for _, e := range entries {
 		item := model.SFTPEntry{
 			Name:    e.Name(),
@@ -243,15 +244,31 @@ func (m *Manager) SFTPList(id, dir string) ([]model.SFTPEntry, error) {
 			ModTime: e.ModTime().Format("2006-01-02 15:04:05"),
 		}
 		if item.Symlink {
+			symlinks = append(symlinks, len(out))
+		}
+		out = append(out, item)
+	}
+	// Resolving one symlink costs two round trips (ReadLink + Stat). Serial
+	// they dominate the listing of a link-heavy directory, so fill them in
+	// concurrently; a failed link only affects its own row.
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, i := range symlinks {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			item := &out[i]
 			if target, err := client.ReadLink(item.Path); err == nil {
 				item.LinkTarget = target
 				if info, err := client.Stat(item.Path); err == nil {
 					item.Dir = info.IsDir()
 				}
 			}
-		}
-		out = append(out, item)
+		}(i)
 	}
+	wg.Wait()
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Dir != out[j].Dir {
 			return out[i].Dir

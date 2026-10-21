@@ -373,9 +373,16 @@ onMounted(() => {
   // is not delivered into the void.
   offData = EventsOn('session:data', (event: SessionDataEvent) => {
     if (!event || event.sessionID !== props.sessionId) return
-    const text = new TextDecoder().decode(b64Decode(event.dataB64))
-    const rules = props.rules ?? []
-    term?.write(rules.length ? highlightChunk(text, rules) : text)
+    const text = textDecoder.decode(b64Decode(event.dataB64))
+    if (!props.active) {
+      // 隐藏的标签暂停解析与写入，攒到可见时一次补上；攒太多就直接写，
+      // 内存优先于完美回放。
+      pausedOutput += text
+      pausedBytes += text.length
+      if (pausedBytes > MAX_PAUSED_OUTPUT) flushPausedOutput()
+      return
+    }
+    writeOutput(text)
   })
   void ReadySession(props.sessionId).catch(() => {})
 
@@ -392,6 +399,24 @@ onMounted(() => {
     })
   }
 })
+
+// 隐藏标签的输出先攒在这里，切回可见时一次补上（见 session:data 处理）。
+const textDecoder = new TextDecoder()
+const MAX_PAUSED_OUTPUT = 4 * 1024 * 1024
+let pausedOutput = ''
+let pausedBytes = 0
+
+function writeOutput(text: string) {
+  const rules = props.rules ?? []
+  term?.write(rules.length ? highlightChunk(text, rules) : text)
+}
+
+function flushPausedOutput() {
+  const text = pausedOutput
+  pausedOutput = ''
+  pausedBytes = 0
+  if (text) writeOutput(text)
+}
 
 let layoutReported = false
 
@@ -419,6 +444,8 @@ watch(
       closeContextMenu()
       return
     }
+    // 切回可见标签：把隐藏期间攒下的输出补进终端。
+    flushPausedOutput()
     requestAnimationFrame(() => {
       syncSize()
       term?.focus()

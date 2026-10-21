@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Activity, LoaderCircle } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { SessionStats } from '../../wailsjs/go/main/App'
@@ -123,7 +123,23 @@ function restartPolling() {
 }
 
 watch(() => [props.sessionId, props.active, props.enabled], restartPolling, { immediate: true })
-onBeforeUnmount(stopPolling)
+
+// 窗口不可见时不采样：每次采样都会在远端跑一遍探测命令，
+// 应用挂在后台时没必要每 2.5 秒敲一次 SSH。
+function onVisibilityChange() {
+  if (document.hidden) {
+    stopPolling()
+    loading.value = false
+    return
+  }
+  restartPolling()
+}
+
+onMounted(() => window.addEventListener('visibilitychange', onVisibilityChange))
+onBeforeUnmount(() => {
+  window.removeEventListener('visibilitychange', onVisibilityChange)
+  stopPolling()
+})
 </script>
 
 <template>

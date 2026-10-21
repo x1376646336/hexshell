@@ -25,12 +25,14 @@ import (
 )
 
 const (
-	readChunk       = 32 * 1024
-	maxPendingBytes = 512 * 1024
-	defaultTimeout  = 12 * time.Second
-	defaultKeep     = 30 * time.Second
-	defaultAuthWait = 60 * time.Second
-	bootstrapMarker = "\x1b]777;hexshell-bootstrap\x07"
+	readChunk        = 32 * 1024
+	maxPendingBytes  = 512 * 1024
+	defaultTimeout   = 12 * time.Second
+	defaultKeep      = 30 * time.Second
+	defaultAuthWait  = 60 * time.Second
+	bootstrapMarker  = "\x1b]777;hexshell-bootstrap\x07"
+	outputFlushDelay = 10 * time.Millisecond
+	outputFlushBytes = 256 * 1024
 )
 
 // Session is a live SSH shell plus everything attached to it.
@@ -46,6 +48,14 @@ type Session struct {
 	// cleanup comes from connect: it closes the SSH client and, for jump
 	// connections, the bastion client as well.
 	cleanup func()
+
+	// Output towards the UI is coalesced in outBuf and flushed shortly after,
+	// see emit/flushOutput. outFlush serialises flushes so two of them can
+	// never deliver their buffers out of order.
+	outMu    sync.Mutex
+	outFlush sync.Mutex
+	outBuf   []byte
+	outTimer *time.Timer
 
 	mu           sync.Mutex
 	once         sync.Once
@@ -548,12 +558,12 @@ func (m *Manager) deliver(id string, chunk []byte) {
 		s.pendingBytes = 0
 		s.mu.Unlock()
 		for _, buffered := range pending {
-			m.emit(id, buffered)
+			m.emit(s, buffered)
 		}
 		return
 	}
 	s.mu.Unlock()
-	m.emit(id, chunk)
+	m.emit(s, chunk)
 }
 
 // cleanBootstrapOutput removes the private bootstrap marker and the stale
@@ -583,13 +593,43 @@ func cleanBootstrapOutput(data []byte) ([]byte, bool) {
 	return cleaned, true
 }
 
-func (m *Manager) emit(id string, chunk []byte) {
+// emit schedules terminal output for the UI. Chunks are coalesced over a short
+// window and then sent as one event: one base64 encode plus one webview IPC
+// event per 32 KiB read turns into a storm when a log file is scrolling.
+func (m *Manager) emit(s *Session, chunk []byte) {
 	if m.OnData == nil {
 		return
 	}
+	s.outMu.Lock()
+	s.outBuf = append(s.outBuf, chunk...)
+	full := len(s.outBuf) >= outputFlushBytes
+	if !full && s.outTimer == nil {
+		s.outTimer = time.AfterFunc(outputFlushDelay, func() { s.flushOutput(m) })
+	}
+	s.outMu.Unlock()
+	if full {
+		s.flushOutput(m)
+	}
+}
+
+// flushOutput sends whatever output is buffered as a single event.
+func (s *Session) flushOutput(m *Manager) {
+	s.outFlush.Lock()
+	defer s.outFlush.Unlock()
+	s.outMu.Lock()
+	if s.outTimer != nil {
+		s.outTimer.Stop()
+		s.outTimer = nil
+	}
+	buf := s.outBuf
+	s.outBuf = nil
+	s.outMu.Unlock()
+	if len(buf) == 0 || m.OnData == nil {
+		return
+	}
 	m.OnData(model.SessionDataEvent{
-		SessionID: id,
-		DataB64:   base64.StdEncoding.EncodeToString(chunk),
+		SessionID: s.ID,
+		DataB64:   base64.StdEncoding.EncodeToString(buf),
 	})
 }
 
@@ -611,7 +651,7 @@ func (m *Manager) Ready(id string) error {
 	s.mu.Unlock()
 
 	for _, chunk := range pending {
-		m.emit(id, chunk)
+		m.emit(s, chunk)
 	}
 	return nil
 }
@@ -700,6 +740,9 @@ func (m *Manager) finish(id, reason string) {
 		return
 	}
 	s.once.Do(func() {
+		// Deliver whatever terminal output is still buffered before the UI
+		// stops listening for this session.
+		s.flushOutput(m)
 		m.stopSessionTunnels(s)
 		m.SFTPClose(s.ID)
 		s.recMu.Lock()

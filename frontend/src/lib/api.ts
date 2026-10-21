@@ -327,19 +327,35 @@ export function highlightChunk(text: string, rules: HighlightRuleLike[]): string
   return out
 }
 
+// 编译过的正则按模式缓存：内置高亮是几条大交替正则，每个输出块都重新编译
+// 一遍在高速输出时是纯浪费。规则的 g/gi 标志会带 lastIndex 状态，复用前清零。
+const regexCache = new Map<string, RegExp>()
+
+function cachedRegExp(body: string, flags: string): RegExp | null {
+  const key = flags + '\u0000' + body
+  let re = regexCache.get(key)
+  if (!re) {
+    try {
+      re = new RegExp(body, flags)
+    } catch {
+      return null // an invalid user regex must never break the terminal
+    }
+    if (regexCache.size > 200) regexCache.clear()
+    regexCache.set(key, re)
+  }
+  re.lastIndex = 0
+  return re
+}
+
 function applyRules(plain: string, rules: HighlightRuleLike[]): string {
   if (!plain) return plain
   type Mark = { start: number; end: number; color: string }
   const marks: Mark[] = []
 
   for (const rule of rules) {
-    let re: RegExp
-    try {
-      const body = rule.regex ? rule.pattern : escapeRegExp(rule.pattern)
-      re = new RegExp(body, rule.caseSensitive ? 'g' : 'gi')
-    } catch {
-      continue // an invalid user regex must never break the terminal
-    }
+    const body = rule.regex ? rule.pattern : escapeRegExp(rule.pattern)
+    const re = cachedRegExp(body, rule.caseSensitive ? 'g' : 'gi')
+    if (!re) continue
     let match: RegExpExecArray | null
     let guard = 0
     while ((match = re.exec(plain)) !== null) {

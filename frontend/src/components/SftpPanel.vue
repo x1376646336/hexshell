@@ -281,6 +281,8 @@ const syncWithTerminal = ref(true)
 // listing
 const rows = ref<Row[]>([])
 const checked = ref<string[]>([])
+// 行渲染里每行查一次数组是 O(n²)；查 Set 是 O(1)。
+const checkedSet = computed(() => new Set(checked.value))
 const selectedPath = ref('')
 const lastError = ref('')
 const confirmBox = ref<{ text: string; action: () => void } | null>(null)
@@ -373,7 +375,20 @@ let cwdSyncBusy = false
 
 const tooBigToSave = computed(() => editorBytes.value > SAVE_LIMIT)
 const editorDirty = computed(() => editorText.value !== editorOriginal.value)
-const editorDraftBytes = computed(() => new TextEncoder().encode(editorText.value).length)
+// 字节数只用于展示；每次按键把整篇（最大 2MB）重新编码太贵，防抖后算一次。
+const editorDraftBytes = ref(0)
+let editorBytesTimer: number | null = null
+watch(
+  editorText,
+  (text) => {
+    if (editorBytesTimer !== null) window.clearTimeout(editorBytesTimer)
+    editorBytesTimer = window.setTimeout(() => {
+      editorBytesTimer = null
+      editorDraftBytes.value = new TextEncoder().encode(text).length
+    }, 250)
+  },
+  { immediate: true },
+)
 const permissionValid = computed(() => /^[0-7]{3,4}$/.test(permissionValue.value.trim()))
 const permissionPreview = computed(() => {
   if (!permissionValid.value) return '请输入 3~4 位八进制权限'
@@ -414,7 +429,10 @@ const transferStats = computed(() => {
 const hasFinishedTransfers = computed(() => transfers.value.some((row) => row.done || !!row.error))
 
 const selectedRow = computed<Row | null>(() => rows.value.find((r) => r.entry.path === selectedPath.value) ?? null)
-const selectedRows = computed<Row[]>(() => rows.value.filter((r) => checked.value.includes(r.entry.path)))
+const selectedRows = computed<Row[]>(() => {
+  const set = checkedSet.value
+  return rows.value.filter((r) => set.has(r.entry.path))
+})
 const actionRows = computed<Row[]>(() => {
   const picked = selectedRows.value
   if (picked.length > 0) return picked
@@ -1701,11 +1719,12 @@ onMounted(async () => {
     cwdReady = true
   }
   void syncTerminalPath()
-  cwdSyncTimer = window.setInterval(() => void syncTerminalPath(), 1200)
+  cwdSyncTimer = window.setInterval(() => void syncTerminalPath(), 5000)
 })
 
 onBeforeUnmount(() => {
   if (uploadConflict.value) chooseUploadConflict('cancel')
+  if (editorBytesTimer !== null) window.clearTimeout(editorBytesTimer)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('paste', onPaste)
   stopActivityClock()
@@ -1813,7 +1832,7 @@ onBeforeUnmount(() => {
             :key="row.key"
             class="trow"
             :class="{
-              selected: row.entry.path === selectedPath || checked.includes(row.entry.path),
+              selected: row.entry.path === selectedPath || checkedSet.has(row.entry.path),
               pressed: row.entry.path === pressedPath,
             }"
             @pointerdown="onRowPointerDown(row, $event)"
@@ -1824,7 +1843,7 @@ onBeforeUnmount(() => {
             <span class="col-check" @pointerdown.stop @click.stop>
               <input
                 type="checkbox"
-                :checked="checked.includes(row.entry.path)"
+                :checked="checkedSet.has(row.entry.path)"
                 @change="toggleCheck(row.entry.path)"
               />
             </span>

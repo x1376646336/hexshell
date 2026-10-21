@@ -1,6 +1,9 @@
 package sshx
 
 import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -96,6 +99,125 @@ func TestFinishRunsSessionCleanupOnce(t *testing.T) {
 	}
 	if _, ok := m.get(s.ID); ok {
 		t.Fatal("finish 之后会话应已移除")
+	}
+}
+
+// 输出按短窗口聚合成一个事件发出：字节与顺序必须原样保留，
+// 事件数必须明显少于写入次数。该测试同时在 -race 下覆盖并发 emit/flush。
+func TestOutputCoalescingPreservesOrderAndBytes(t *testing.T) {
+	m := NewManager()
+	s := &Session{ID: "s-coalesce", tunnels: map[string]*runningTunnel{}}
+	m.mu.Lock()
+	m.sessions[s.ID] = s
+	m.mu.Unlock()
+
+	var mu sync.Mutex
+	var got []byte
+	events := 0
+	m.OnData = func(e model.SessionDataEvent) {
+		raw, err := base64.StdEncoding.DecodeString(e.DataB64)
+		if err != nil {
+			t.Errorf("decode: %v", err)
+			return
+		}
+		mu.Lock()
+		got = append(got, raw...)
+		events++
+		mu.Unlock()
+	}
+
+	const chunks = 400
+	want := make([]byte, 0, chunks*8)
+	for i := 0; i < chunks; i++ {
+		part := []byte(fmt.Sprintf("c%04d;", i))
+		want = append(want, part...)
+		m.emit(s, part)
+	}
+	// 并发泵也要能安全地继续喂。
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.emit(s, []byte("x"))
+		}()
+	}
+	wg.Wait()
+	s.flushOutput(m)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !bytes.Equal(got, append(want, []byte("xxxx")...)) {
+		t.Fatalf("聚合后字节或顺序被破坏：got %q", got)
+	}
+	if events > chunks/2 {
+		t.Fatalf("聚合无效：%d 个事件对应 %d 次写入", events, chunks)
+	}
+}
+
+// 不手动 flush 时，定时器要在短时间内把尾部数据送出去（不能留在缓冲里）。
+func TestOutputFlushesOnTimer(t *testing.T) {
+	m := NewManager()
+	s := &Session{ID: "s-timer", tunnels: map[string]*runningTunnel{}}
+	m.mu.Lock()
+	m.sessions[s.ID] = s
+	m.mu.Unlock()
+
+	done := make(chan string, 1)
+	m.OnData = func(e model.SessionDataEvent) {
+		raw, _ := base64.StdEncoding.DecodeString(e.DataB64)
+		select {
+		case done <- string(raw):
+		default:
+		}
+	}
+	m.emit(s, []byte("hello"))
+
+	select {
+	case got := <-done:
+		if got != "hello" {
+			t.Fatalf("got %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("缓冲的输出没有被定时器送出")
+	}
+}
+
+// 软链条目要解析出链接目标与真实类型；解析是并发补齐的，-race 覆盖其安全性。
+func TestSFTPListResolvesSymlinks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "target-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "target-dir"), filepath.Join(root, "link-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nowhere", filepath.Join(root, "link-broken")); err != nil {
+		t.Fatal(err)
+	}
+
+	serverAddr, stop := startRichServer(t, root)
+	defer stop()
+	m, id := openTestSession(t, serverAddr, filepath.Join(t.TempDir(), "known_hosts"))
+
+	entries, err := m.SFTPList(id, root)
+	if err != nil {
+		t.Fatalf("SFTPList: %v", err)
+	}
+	byName := map[string]model.SFTPEntry{}
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	linkDir, ok := byName["link-dir"]
+	if !ok || !linkDir.Symlink || !linkDir.Dir || linkDir.LinkTarget == "" {
+		t.Fatalf("指向目录的软链应解析出目标与目录类型: %+v", linkDir)
+	}
+	broken, ok := byName["link-broken"]
+	if !ok || !broken.Symlink || broken.Dir || broken.LinkTarget != "nowhere" {
+		t.Fatalf("悬空软链应保留目标且不算目录: %+v", broken)
+	}
+	if target, ok := byName["target-dir"]; !ok || target.Symlink || !target.Dir {
+		t.Fatalf("真实目录不应被标成软链: %+v", target)
 	}
 }
 

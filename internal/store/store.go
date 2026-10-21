@@ -171,6 +171,32 @@ func (s *Store) upsertAssetLocked(asset model.Asset) error {
 	return s.write("assets", doc)
 }
 
+// UpsertAssetsBatch adds or replaces several assets in one document update.
+// Batch import and batch edit would otherwise rewrite the whole assets file
+// once per asset.
+func (s *Store) UpsertAssetsBatch(assets []model.Asset) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := s.loadAssets()
+	if err != nil {
+		return err
+	}
+	for _, asset := range assets {
+		replaced := false
+		for i, a := range doc.Assets {
+			if a.ID == asset.ID {
+				doc.Assets[i] = asset
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			doc.Assets = append(doc.Assets, asset)
+		}
+	}
+	return s.write("assets", doc)
+}
+
 // DeleteAsset removes an asset. Deleting an unknown ID is not an error.
 func (s *Store) DeleteAsset(id string) error {
 	s.mu.Lock()
@@ -470,6 +496,37 @@ func (s *Store) AppendSync(rec model.SyncRecord) error {
 		rec.At = now()
 	}
 	doc.Items = append(doc.Items, rec)
+	if len(doc.Items) > syncLimit {
+		doc.Items = doc.Items[len(doc.Items)-syncLimit:]
+	}
+	return s.write("synchistory", doc)
+}
+
+// AppendSyncBatch records several transfers with one document update; a batch
+// upload would otherwise rewrite the whole history file once per file.
+func (s *Store) AppendSyncBatch(recs []model.SyncRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc := syncDoc{Version: 1}
+	if err := s.read("synchistory", &doc); err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if rec.ID == "" {
+			id, err := newID()
+			if err != nil {
+				return err
+			}
+			rec.ID = id
+		}
+		if rec.At == "" {
+			rec.At = now()
+		}
+		doc.Items = append(doc.Items, rec)
+	}
 	if len(doc.Items) > syncLimit {
 		doc.Items = doc.Items[len(doc.Items)-syncLimit:]
 	}
