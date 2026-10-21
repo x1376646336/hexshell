@@ -3,3 +3,4 @@ build/selftest-server
 node_modules
 frontend/dist
 .DS_Store
+.idea/

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -347,5 +348,26 @@ func TestSaveAssetValidation(t *testing.T) {
 	list, _ := app.store.ListAssets()
 	if len(list) != 1 {
 		t.Fatalf("expected 1 asset after delete, got %d", len(list))
+	}
+}
+
+// 版本号以 app.go 的 version 为准；wails.json 的 productVersion 必须同步，
+// 否则打包产物的 Finder 简介与应用内「关于」会对不上。
+func TestVersionMatchesWailsManifest(t *testing.T) {
+	raw, err := os.ReadFile("wails.json")
+	if err != nil {
+		t.Fatalf("read wails.json: %v", err)
+	}
+	var manifest struct {
+		Info struct {
+			ProductVersion string `json:"productVersion"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("parse wails.json: %v", err)
+	}
+	if manifest.Info.ProductVersion != version {
+		t.Fatalf("wails.json productVersion = %q，应与 app.go 的 version %q 一致",
+			manifest.Info.ProductVersion, version)
 	}
 }
