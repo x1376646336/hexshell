@@ -2,11 +2,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import {
   ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ArchiveRestore,
   CircleAlert,
   CircleCheck,
   ClipboardPaste,
+  ChevronDown,
+  ChevronUp,
   Database,
   File,
   FileArchive,
@@ -30,6 +34,8 @@ import {
   FolderUp,
   House,
   Link,
+  LayoutGrid,
+  List,
   LoaderCircle,
   Maximize2,
   MoreHorizontal,
@@ -37,6 +43,7 @@ import {
   Pencil,
   RefreshCw,
   Rocket,
+  Search,
   Shield,
   Trash2,
   Upload,
@@ -270,6 +277,9 @@ const CONFIG_NAMES = new Set([
 ])
 
 const tab = ref<'files' | 'history'>('files')
+const fileView = ref<'list' | 'grid'>('list')
+const pathHistory = ref<string[]>([])
+const pathHistoryIndex = ref(-1)
 
 // path bar
 const basePath = ref('')
@@ -283,6 +293,7 @@ const rows = ref<Row[]>([])
 const checked = ref<string[]>([])
 // 行渲染里每行查一次数组是 O(n²)；查 Set 是 O(1)。
 const checkedSet = computed(() => new Set(checked.value))
+const allChecked = computed(() => rows.value.length > 0 && rows.value.every((row) => checkedSet.value.has(row.entry.path)))
 const selectedPath = ref('')
 const lastError = ref('')
 const confirmBox = ref<{ text: string; action: () => void } | null>(null)
@@ -351,6 +362,7 @@ const uploadConflict = ref<UploadConflictDialog | null>(null)
 const transfers = ref<TransferRow[]>([])
 const summary = ref<Summary | null>(null)
 const transferDetailsOpen = ref(false)
+const transferFilter = ref<'all' | 'download' | 'upload'>('all')
 let resolveUploadConflict: ((choice: UploadConflictChoice) => void) | null = null
 
 // text editor
@@ -363,6 +375,12 @@ const editorLoading = ref(false)
 const editorSaving = ref(false)
 const editorLoadFailed = ref(false)
 const editorNotice = ref<EditorNotice | null>(null)
+const editorTextarea = ref<HTMLTextAreaElement | null>(null)
+const editorSearchInput = ref<HTMLInputElement | null>(null)
+const editorSearchOpen = ref(false)
+const editorSearchQuery = ref('')
+const editorSearchCaseSensitive = ref(false)
+const editorSearchIndex = ref(0)
 
 // history
 const history = ref<model.SyncRecord[]>([])
@@ -375,6 +393,23 @@ let cwdSyncBusy = false
 
 const tooBigToSave = computed(() => editorBytes.value > SAVE_LIMIT)
 const editorDirty = computed(() => editorText.value !== editorOriginal.value)
+const editorSearchMatches = computed(() => {
+  const query = editorSearchQuery.value
+  if (!query) return []
+  const source = editorSearchCaseSensitive.value ? editorText.value : editorText.value.toLocaleLowerCase()
+  const needle = editorSearchCaseSensitive.value ? query : query.toLocaleLowerCase()
+  const matches: Array<{ start: number; end: number }> = []
+  let from = 0
+  while (from <= source.length - needle.length) {
+    const start = source.indexOf(needle, from)
+    if (start < 0) break
+    matches.push({ start, end: start + needle.length })
+    from = start + Math.max(needle.length, 1)
+  }
+  return matches
+})
+const editorSearchCount = computed(() => editorSearchMatches.value.length)
+const editorSearchPosition = computed(() => editorSearchCount.value ? editorSearchIndex.value + 1 : 0)
 // 字节数只用于展示；每次按键把整篇（最大 2MB）重新编码太贵，防抖后算一次。
 const editorDraftBytes = ref(0)
 let editorBytesTimer: number | null = null
@@ -402,8 +437,10 @@ const permissionPreview = computed(() => {
     })
     .join('')
 })
-const latestTransfer = computed<TransferRow | null>(() => transfers.value[transfers.value.length - 1] ?? null)
-const detailedTransfers = computed(() => [...transfers.value].reverse())
+const detailedTransfers = computed(() => [...transfers.value].reverse().filter((row) => transferFilter.value === 'all' || row.direction === transferFilter.value))
+const latestTransfer = computed<TransferRow | null>(() => detailedTransfers.value[0] ?? null)
+const downloadCount = computed(() => transfers.value.filter((row) => row.direction === 'download').length)
+const uploadCount = computed(() => transfers.value.filter((row) => row.direction === 'upload').length)
 const transferStats = computed(() => {
   let running = 0
   let completed = 0
@@ -669,13 +706,25 @@ async function refresh() {
 }
 
 /** Navigate the panel to a remote directory. The `cwd` watcher dedupes by value. */
-async function goTo(dir: string) {
+async function goTo(dir: string, remember = true) {
   const target = normalize(dir)
   if (!props.sessionId) return
   if (target !== basePath.value && inlineKind.value && !inlineBusy.value) closeInline()
   basePath.value = target
   pathDraft.value = target
+  if (remember && pathHistory.value[pathHistoryIndex.value] !== target) {
+    pathHistory.value = [...pathHistory.value.slice(0, pathHistoryIndex.value + 1), target].slice(-100)
+    pathHistoryIndex.value = pathHistory.value.length - 1
+  }
   await refresh()
+}
+
+async function navigateHistory(offset: number) {
+  const index = pathHistoryIndex.value + offset
+  if (pathBusy.value || index < 0 || index >= pathHistory.value.length) return
+  disableSyncForManualNavigation()
+  pathHistoryIndex.value = index
+  await goTo(pathHistory.value[index], false)
 }
 
 function disableSyncForManualNavigation() {
@@ -719,6 +768,10 @@ function toggleCheck(path: string) {
   const i = checked.value.indexOf(path)
   if (i >= 0) checked.value.splice(i, 1)
   else checked.value.push(path)
+}
+
+function toggleAllChecks() {
+  checked.value = allChecked.value ? [] : rows.value.map((row) => row.entry.path)
 }
 
 function selectRow(row: Row) {
@@ -1136,6 +1189,15 @@ function closeTransferDetails() {
   transferDetailsOpen.value = false
 }
 
+async function openDownloadedTransfer(row: TransferRow) {
+  if (row.direction !== 'download' || !row.done || row.error || !row.dstPath) return
+  try {
+    await OpenPath(row.dstPath)
+  } catch (e) {
+    fail(e, '打开下载文件')
+  }
+}
+
 function localBaseName(localPath: string): string {
   const normalized = localPath.replace(/[\\/]+$/, '')
   return normalized.split(/[\\/]/).pop() ?? normalized
@@ -1270,6 +1332,11 @@ async function uploadPaths(paths: string[]): Promise<number> {
 defineExpose({
   currentPath: () => basePath.value,
   uploadPaths,
+  openEditorSearch: () => {
+    if (!editorOpen.value) return false
+    openEditorSearch()
+    return true
+  },
 })
 
 async function downloadRows(list: Row[]) {
@@ -1407,9 +1474,102 @@ function openEditor(row: Row) {
   editorOriginal.value = ''
   editorBytes.value = 0
   editorLoadFailed.value = false
+  editorSearchOpen.value = false
+  editorSearchQuery.value = ''
+  editorSearchIndex.value = 0
   editorOpen.value = true
   void loadEditorContent()
 }
+
+function editorVisualLineAt(index: number, textarea: HTMLTextAreaElement): number {
+  const style = getComputedStyle(textarea)
+  const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.55 || 18
+  const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
+  const width = Math.max(1, textarea.clientWidth - padding)
+  const canvas = document.createElement('canvas')
+  const context = canvas.getContext('2d')
+  if (!context) return Math.floor(editorText.value.slice(0, index).split('\n').length - 1)
+  context.font = style.font || `${style.fontSize} ${style.fontFamily}`
+
+  const before = editorText.value.slice(0, index).split('\n')
+  let visualLine = 0
+  for (const line of before) {
+    visualLine += Math.max(1, Math.ceil(context.measureText(line).width / width))
+  }
+  return Math.max(0, visualLine - 1)
+}
+
+function scrollEditorSearchMatch(match: { start: number; end: number }) {
+  const textarea = editorTextarea.value
+  if (!textarea) return
+  const style = getComputedStyle(textarea)
+  const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.55 || 18
+  const visualLine = editorVisualLineAt(match.start, textarea)
+  const target = visualLine * lineHeight - textarea.clientHeight * 0.38
+  const maxScroll = Math.max(0, textarea.scrollHeight - textarea.clientHeight)
+  textarea.scrollTop = Math.min(maxScroll, Math.max(0, target))
+}
+
+function selectEditorSearchMatch(focus = false) {
+  const match = editorSearchMatches.value[editorSearchIndex.value]
+  if (!match || !editorTextarea.value) return
+  if (focus) editorTextarea.value.focus()
+  editorTextarea.value.setSelectionRange(match.start, match.end)
+  scrollEditorSearchMatch(match)
+}
+
+function openEditorSearch() {
+  editorSearchOpen.value = true
+  void nextTick(() => {
+    editorSearchInput.value?.focus()
+    editorSearchInput.value?.select()
+    selectEditorSearchMatch()
+  })
+}
+
+function closeEditorSearch() {
+  editorSearchOpen.value = false
+  editorSearchQuery.value = ''
+  editorSearchIndex.value = 0
+  void nextTick(() => editorTextarea.value?.focus())
+}
+
+function moveEditorSearch(direction: 1 | -1) {
+  const count = editorSearchCount.value
+  if (!count) return
+  editorSearchIndex.value = (editorSearchIndex.value + direction + count) % count
+  void nextTick(() => selectEditorSearchMatch(true))
+}
+
+function refreshEditorSearch() {
+  const count = editorSearchCount.value
+  editorSearchIndex.value = count ? Math.min(editorSearchIndex.value, count - 1) : 0
+  void nextTick(selectEditorSearchMatch)
+}
+
+function onEditorKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    openEditorSearch()
+    return
+  }
+  if (event.key === 'Escape' && editorSearchOpen.value) {
+    event.preventDefault()
+    closeEditorSearch()
+  }
+}
+
+function onEditorSearchKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    moveEditorSearch(event.shiftKey ? -1 : 1)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    closeEditorSearch()
+  }
+}
+
+watch([editorSearchQuery, editorSearchCaseSensitive], refreshEditorSearch)
 
 async function loadEditorContent() {
   if (!editorPath.value || editorLoading.value) return
@@ -1644,6 +1804,12 @@ function onPaste(event: ClipboardEvent) {
 // ---------- keyboard ----------
 
 function onKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f' && editorOpen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    openEditorSearch()
+    return
+  }
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'v') {
     // 输入框里粘贴的是文本；别处粘贴文件。
     if (!isEditableTarget(event.target)) {
@@ -1740,39 +1906,41 @@ onBeforeUnmount(() => {
 <template>
   <section class="sftp">
     <!-- view tabs -->
-    <div class="tabs">
-      <button class="tab" :class="{ active: tab === 'files' }" @click="switchTab('files')">文件列表</button>
-      <button class="tab" :class="{ active: tab === 'history' }" @click="switchTab('history')">传输历史</button>
+    <div class="tabs" role="tablist" aria-label="文件面板">
+      <button class="tab" role="tab" :aria-selected="tab === 'files'" :class="{ active: tab === 'files' }" @click="switchTab('files')">文件列表</button>
+      <button class="tab" role="tab" :aria-selected="tab === 'history'" :class="{ active: tab === 'history' }" @click="switchTab('history')">传输历史</button>
       <span class="tabs-spacer"></span>
-      <span v-if="pathBusy" class="hint">读取中…</span>
-      <span v-else-if="tab === 'files'" class="hint">{{ rows.length }} 项</span>
-      <label class="toggle sync-toggle" title="终端 cd 时同步切换此面板">
-        <input v-model="syncWithTerminal" type="checkbox" />
-        路径联动
-      </label>
-      <button class="mini icon-only" title="关闭面板" @click="emit('close')"><X :size="13" /></button>
+      <button class="mini icon-only" title="关闭文件面板" aria-label="关闭文件面板" @click="emit('close')"><X :size="14" /></button>
     </div>
 
     <!-- path bar -->
     <div class="bar">
+      <button class="nav-button" title="后退" aria-label="后退" :disabled="pathBusy || pathHistoryIndex <= 0" @click="navigateHistory(-1)"><ArrowLeft :size="15" /></button>
+      <button class="nav-button" title="前进" aria-label="前进" :disabled="pathBusy || pathHistoryIndex >= pathHistory.length - 1" @click="navigateHistory(1)"><ArrowRight :size="15" /></button>
       <button class="nav-button" title="上级目录" @click="goUp"><ArrowUp :size="15" /></button>
       <button class="nav-button" title="远端主目录" @click="goHome(true)"><House :size="15" /></button>
       <input
         v-model="pathDraft"
         class="path-input"
         spellcheck="false"
+        aria-label="远端路径"
         placeholder="远端路径，回车跳转"
         @keydown.enter.prevent="submitPath"
       />
-      <button class="nav-button" title="刷新 (F5)" @click="refresh"><RefreshCw :size="15" /></button>
+      <button class="nav-button" title="刷新 (F5)" aria-label="刷新目录" :disabled="pathBusy" @click="refresh"><RefreshCw :size="15" :class="{ spin: pathBusy }" /></button>
     </div>
 
-    <div v-if="pathSegments.length > 0" class="crumbs">
-      <button class="crumb" title="根目录" @click="manualGoTo('/')">/</button>
-      <template v-for="seg in pathSegments" :key="seg.path">
-        <span class="crumb-sep">›</span>
-        <button class="crumb" @click="manualGoTo(seg.path)">{{ seg.label }}</button>
-      </template>
+    <div class="path-meta">
+      <div class="crumbs" aria-label="目录层级">
+        <button class="crumb" title="根目录" @click="manualGoTo('/')">/</button>
+        <template v-for="seg in pathSegments" :key="seg.path">
+          <span class="crumb-sep">›</span>
+          <button class="crumb" :title="seg.path" @click="manualGoTo(seg.path)">{{ seg.label }}</button>
+        </template>
+      </div>
+      <button class="sync-toggle" :class="{ active: syncWithTerminal }" :aria-pressed="syncWithTerminal" title="路径联动：终端 cd 时同步切换文件目录" @click="syncWithTerminal = !syncWithTerminal">
+        <Link :size="13" /><span>路径联动</span>
+      </button>
     </div>
 
     <p v-if="lastError" class="error-strip">
@@ -1813,13 +1981,17 @@ onBeforeUnmount(() => {
           :disabled="actionRows.length === 0"
           @click="openActionMenu"
         >
-          <MoreHorizontal :size="14" /><span class="responsive-label">更多</span>
+          <MoreHorizontal :size="16" /><span class="responsive-label">更多</span>
         </button>
+        <div class="file-view-toggle" aria-label="文件显示方式">
+          <button :class="{ active: fileView === 'list' }" :aria-pressed="fileView === 'list'" title="列表视图" aria-label="列表视图" @click="fileView = 'list'"><List :size="16" /></button>
+          <button :class="{ active: fileView === 'grid' }" :aria-pressed="fileView === 'grid'" title="网格视图" aria-label="网格视图" @click="fileView = 'grid'"><LayoutGrid :size="16" /></button>
+        </div>
       </div>
 
-      <div class="table">
+      <div class="table file-table" :class="{ 'grid-view': fileView === 'grid' }">
         <div class="thead">
-          <span class="col-check"></span>
+          <span class="col-check"><input type="checkbox" :checked="allChecked" :indeterminate="checked.length > 0 && !allChecked" aria-label="全选当前目录" @change="toggleAllChecks" /></span>
           <span>名称</span>
           <span>类型</span>
           <span class="col-num">大小</span>
@@ -1844,19 +2016,20 @@ onBeforeUnmount(() => {
               <input
                 type="checkbox"
                 :checked="checkedSet.has(row.entry.path)"
+                :aria-label="`选择 ${row.entry.name}`"
                 @change="toggleCheck(row.entry.path)"
               />
             </span>
             <span class="col-name" :title="row.entry.linkTarget ? `${row.entry.path} → ${row.entry.linkTarget}` : row.entry.path">
               <span :class="['ico', `ico-${fileVisual(row.entry).tone}`]" aria-hidden="true">
-                <component :is="fileVisual(row.entry).icon" :size="15" />
+                <component :is="fileVisual(row.entry).icon" :size="18" />
               </span>
               <span class="name-text">{{ row.entry.name }}</span>
             </span>
-            <span class="dim">{{ entryType(row.entry) }}</span>
+            <span class="dim" :title="entryType(row.entry)">{{ entryType(row.entry) }}</span>
             <span class="col-num dim">{{ entrySize(row.entry) }}</span>
-            <span class="dim mono">{{ ownerMode(row.entry.mode) }}</span>
-            <span class="dim">{{ row.entry.modTime }}</span>
+            <span class="dim mono" :title="row.entry.mode">{{ ownerMode(row.entry.mode) }}</span>
+            <span class="dim" :title="row.entry.modTime">{{ row.entry.modTime }}</span>
           </div>
           <p v-if="rows.length === 0" class="empty">
             {{ pathBusy ? '正在读取目录…' : '此目录为空，或尚未选择远端路径。' }}
@@ -2127,30 +2300,36 @@ onBeforeUnmount(() => {
     <!-- ================= transfers ================= -->
     <div class="transfers" :class="{ open: transfers.length > 0 || summary !== null }">
       <div class="transfers-head">
-        <button class="transfer-open" title="打开传输详情" :disabled="transfers.length === 0" @click="openTransferDetails">
-          <span class="transfers-title">传输</span>
-          <span v-if="transfers.length > 0" class="transfer-count">{{ transfers.length }}</span>
+        <button class="transfer-open" :class="{ active: transferFilter === 'all' }" :aria-pressed="transferFilter === 'all'" @click="transferFilter = 'all'">
+          <span>传输</span><span class="transfer-count">{{ transfers.length }}</span>
         </button>
-        <span v-if="summary" class="summary" :class="summary.ok ? 'ok' : 'bad'">
-          {{ summary.ok ? '已完成' : '已结束（有错误）' }}{{ summary.direction === 'download' ? '下载' : '上传' }}
-          {{ summary.name }}
-        </span>
+        <button class="transfer-open" :class="{ active: transferFilter === 'download' }" :aria-pressed="transferFilter === 'download'" @click="transferFilter = 'download'">下载<span class="transfer-count">{{ downloadCount }}</span></button>
+        <button class="transfer-open" :class="{ active: transferFilter === 'upload' }" :aria-pressed="transferFilter === 'upload'" @click="transferFilter = 'upload'">上传<span class="transfer-count">{{ uploadCount }}</span></button>
         <span class="tabs-spacer"></span>
         <span v-if="transferStats.running > 0" class="transfer-running">{{ transferStats.running }} 项进行中</span>
-        <button class="mini icon-only" title="打开传输详情" aria-label="打开传输详情" :disabled="transfers.length === 0" @click="openTransferDetails">
+        <button class="mini icon-only" title="打开传输详情" aria-label="打开传输详情" @click="openTransferDetails">
           <Maximize2 :size="13" />
         </button>
       </div>
-      <div v-if="latestTransfer" class="transfer transfer-compact" :class="{ bad: !!latestTransfer.error }" @dblclick="openTransferDetails">
-        <span class="t-name" :title="latestTransfer.dstPath">
-          {{ latestTransfer.direction === 'download' ? '↓ 下载' : '↑ 上传' }} {{ latestTransfer.name }}
-        </span>
-        <span class="t-size">{{ formatBytes(latestTransfer.current) }} / {{ formatBytes(latestTransfer.total) }}</span>
-        <span class="t-bar"><span class="t-fill" :style="{ width: `${percent(latestTransfer)}%` }"></span></span>
-        <span class="t-state" :class="{ bad: !!latestTransfer.error, ok: latestTransfer.done && !latestTransfer.error }">
-          {{ transferLabel(latestTransfer) }}{{ latestTransfer.error ? `：${latestTransfer.error}` : '' }}
-        </span>
+      <div v-if="latestTransfer" class="transfer-compact" :class="{ bad: !!latestTransfer.error }">
+        <button class="transfer-preview" title="查看传输详情" @click="openTransferDetails">
+          <span class="transfer-file-icon"><File :size="20" /></span>
+          <span class="t-name" :title="latestTransfer.name">{{ latestTransfer.name }}</span>
+          <span class="transfer-progress">
+            <span class="t-bar" role="progressbar" :aria-valuenow="Math.round(percent(latestTransfer))" aria-valuemin="0" aria-valuemax="100" :aria-label="`${latestTransfer.name} 传输进度`"><span class="t-fill" :style="{ width: `${percent(latestTransfer)}%` }"></span></span>
+            <span class="t-size">{{ formatBytes(latestTransfer.current) }} / {{ formatBytes(latestTransfer.total) }}</span>
+          </span>
+          <span class="t-state" :title="latestTransfer.error" :class="{ bad: !!latestTransfer.error, ok: latestTransfer.done && !latestTransfer.error }">
+            <CircleAlert v-if="latestTransfer.error" :size="16" />
+            <CircleCheck v-else-if="latestTransfer.done" :size="16" />
+            <LoaderCircle v-else class="spin" :size="15" />
+            <span>{{ latestTransfer.done ? transferLabel(latestTransfer) : `${Math.round(percent(latestTransfer))}%` }}</span>
+          </span>
+        </button>
+        <button v-if="latestTransfer.direction === 'download' && latestTransfer.done && !latestTransfer.error" class="mini icon-only" title="打开下载文件" aria-label="打开下载文件" @click="openDownloadedTransfer(latestTransfer)"><FolderOpen :size="15" /></button>
+        <button class="mini icon-only" title="移除已结束的传输记录" aria-label="移除传输记录" :disabled="!latestTransfer.done && !latestTransfer.error" @click="dropTransfer(latestTransfer.key)"><X :size="13" /></button>
       </div>
+      <div v-else class="transfer-empty">{{ transferFilter === 'all' ? '暂无传输任务，可拖入文件上传' : transferFilter === 'download' ? '暂无下载任务' : '暂无上传任务' }}</div>
     </div>
 
     <!-- ================= transfer details ================= -->
@@ -2360,15 +2539,45 @@ onBeforeUnmount(() => {
           <CircleAlert v-else :size="14" />
           <span>{{ editorNotice.text }}</span>
         </div>
+        <div v-if="editorSearchOpen" class="editor-search" role="search">
+          <Search :size="14" aria-hidden="true" />
+          <input
+            ref="editorSearchInput"
+            v-model="editorSearchQuery"
+            type="search"
+            placeholder="搜索当前文件"
+            aria-label="搜索当前文件"
+            @keydown="onEditorSearchKeydown"
+          />
+          <span class="editor-search-count" :class="{ empty: editorSearchQuery && !editorSearchCount }">
+            {{ editorSearchQuery ? `${editorSearchPosition}/${editorSearchCount}` : '输入关键词' }}
+          </span>
+          <button
+            type="button"
+            class="editor-search-option"
+            :class="{ active: editorSearchCaseSensitive }"
+            :aria-pressed="editorSearchCaseSensitive"
+            title="区分大小写"
+            @click="editorSearchCaseSensitive = !editorSearchCaseSensitive"
+          >Aa</button>
+          <button type="button" title="上一个（Shift+Enter）" aria-label="上一个匹配" @click="moveEditorSearch(-1)"><ChevronUp :size="15" /></button>
+          <button type="button" title="下一个（Enter）" aria-label="下一个匹配" @click="moveEditorSearch(1)"><ChevronDown :size="15" /></button>
+          <button type="button" title="关闭搜索（Esc）" aria-label="关闭搜索" @click="closeEditorSearch"><X :size="15" /></button>
+        </div>
         <textarea
+          ref="editorTextarea"
           v-model="editorText"
           class="editor"
           spellcheck="false"
           :disabled="editorLoading || editorLoadFailed"
+          @keydown="onEditorKeydown"
         ></textarea>
         <div class="card-foot">
           <span class="hint">{{ formatBytes(editorDraftBytes) }}</span>
           <span class="tabs-spacer"></span>
+          <button class="btn ghost" type="button" @click="editorSearchOpen ? closeEditorSearch() : openEditorSearch()">
+            <Search :size="14" />搜索
+          </button>
           <button v-if="editorLoadFailed" class="btn" :disabled="editorLoading" @click="loadEditorContent">重试</button>
           <button class="btn primary" :disabled="editorLoading || editorSaving || editorLoadFailed || tooBigToSave" @click="saveEditor">
             {{ editorSaving ? '保存中…' : '保存' }}
@@ -2402,23 +2611,27 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px;
-  border-bottom: 1px solid var(--border);
+  flex: 0 0 54px;
+  padding: 10px 12px 6px;
 }
 
 .nav-button {
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   display: grid;
   place-items: center;
-  flex: 0 0 30px;
-  background: var(--panel-2);
+  flex: 0 0 34px;
+  background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 7px;
   color: var(--muted-strong);
   cursor: pointer;
   transition: color 0.1s, border-color 0.1s, background 0.1s, box-shadow 0.1s;
 }
+
+.nav-button:disabled { opacity: 0.4; cursor: default; }
+.path-input { height: 34px; font-family: var(--ui-font); }
+.path-meta { display: flex; align-items: center; gap: 6px; padding: 0 12px 6px; flex: 0 0 28px; min-width: 0; border-bottom: 1px solid var(--border); }
 
 .nav-button:hover {
   color: var(--text);
@@ -2456,14 +2669,21 @@ onBeforeUnmount(() => {
 .crumbs {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 2px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 0;
   color: var(--muted);
 }
 
 .crumb {
+  flex: 0 0 auto;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: transparent;
   border: none;
   color: var(--muted);
@@ -2487,23 +2707,26 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 0;
-  min-height: 38px;
+  min-height: 48px;
+  flex: 0 0 48px;
   overflow: hidden;
-  padding: 0 7px;
+  padding: 7px 10px 0;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-pane-bar);
+  background: var(--chrome-bg);
 }
 
 .tab {
-  flex: 1 1 0;
+  flex: 0 0 104px;
   min-width: 0;
   max-width: none;
   background: transparent;
-  height: 38px;
-  border: 0;
+  height: 41px;
+  align-self: flex-end;
+  justify-content: center;
+  border: 1px solid transparent;
   border-bottom: 2px solid transparent;
   color: var(--muted);
-  border-radius: 0;
+  border-radius: 7px 7px 0 0;
   padding: 0 18px;
   font-size: 12px;
   cursor: pointer;
@@ -2511,13 +2734,26 @@ onBeforeUnmount(() => {
 
 .tab.active {
   color: var(--text);
-  background: var(--panel-2);
+  background: var(--panel);
+  border-color: var(--border);
   border-bottom-color: var(--accent);
 }
 
 .sync-toggle {
-  margin-left: 10px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
 }
+.sync-toggle.active { color: var(--accent); background: var(--accent-soft); }
 
 .tabs-spacer,
 .toolbar-spacer {
@@ -2553,15 +2789,17 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 7px 8px;
+  padding: 7px 12px;
   flex-wrap: nowrap;
   overflow: hidden;
   border-bottom: 1px solid var(--border);
 }
 
 .file-toolbar {
-  flex: 0 0 43px;
-  min-height: 43px;
+  flex: 0 0 50px;
+  min-height: 50px;
+  gap: 6px;
+  border-bottom: 0;
   box-sizing: border-box;
 }
 
@@ -2616,11 +2854,23 @@ onBeforeUnmount(() => {
 }
 
 .toolbar-more {
-  min-width: 52px;
+  min-width: 32px;
   justify-content: center;
 }
 
-@container (max-width: 580px) {
+.file-toolbar .responsive-label { display: none; }
+.file-toolbar .btn.sm { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 6px; background: var(--panel); }
+.file-toolbar .btn.sm:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.file-view-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.file-view-toggle button { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; color: var(--muted-strong); background: var(--panel); cursor: pointer; }
+.file-view-toggle button.active { color: var(--accent); background: var(--accent-soft); }
+.file-toolbar .selection-count { width: 48px; font-size: 10px; }
+
+@container (max-width: 500px) {
+  .file-toolbar .selection-count { display: none; }
+}
+
+@container (max-width: 380px) {
   .file-toolbar .responsive-label {
     display: none;
   }
@@ -2648,18 +2898,18 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin: 0 7px 7px;
+  margin: 0 12px 10px;
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 8px;
   overflow: hidden;
 }
 
 .thead,
 .trow {
   display: grid;
-  grid-template-columns: 26px minmax(120px, 2.2fr) 74px 78px 96px 150px;
+  grid-template-columns: 20px minmax(90px, 1fr) 61px 58px 76px 112px;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .history-head,
@@ -2714,7 +2964,8 @@ onBeforeUnmount(() => {
 }
 
 .thead {
-  padding: 5px 6px;
+  min-height: 34px;
+  padding: 6px;
   color: var(--muted);
   font-size: 11px;
   border-bottom: 1px solid var(--border);
@@ -2730,8 +2981,31 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
+.col-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.file-table .thead > span, .file-table .trow > span { min-width: 0; }
+.file-table .col-name { gap: 8px; }
+.file-table .name-text { font-size: 11.5px; }
+.file-table .dim { font-size: 10.5px; }
+@container (max-width: 490px) {
+  .file-table .thead, .file-table .trow { grid-template-columns: 20px minmax(90px, 1fr) 61px 58px 112px; }
+  .file-table .thead > :nth-child(5), .file-table .trow > :nth-child(5) { display: none; }
+}
+@container (max-width: 390px) {
+  .file-table .thead, .file-table .trow { grid-template-columns: 20px minmax(90px, 1fr) 61px 58px; }
+  .file-table .thead > :nth-child(6), .file-table .trow > :nth-child(6) { display: none; }
+  .sync-toggle span { display: none; }
+}
+.file-table.grid-view .thead { display: none; }
+.file-table.grid-view .tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); align-content: start; gap: 8px; padding: 8px; }
+.file-table.grid-view .trow { position: relative; display: flex; flex-direction: column; justify-content: center; min-height: 118px; padding: 20px 8px 10px; gap: 8px; border: 1px solid var(--border); border-radius: 7px; }
+.file-table.grid-view .trow > .col-check { position: absolute; top: 8px; left: 8px; }
+.file-table.grid-view .col-name { flex-direction: column; width: 100%; }
+.file-table.grid-view .name-text { width: 100%; text-align: center; }
+.file-table.grid-view .ico, .file-table.grid-view .ico svg { width: 28px; height: 28px; }
+.file-table.grid-view .trow > :nth-child(3), .file-table.grid-view .trow > :nth-child(5), .file-table.grid-view .trow > :nth-child(6) { display: none; }
+
 .trow {
-  min-height: 30px;
+  min-height: 37px;
   padding: 5px 6px;
   border-radius: 0;
   border: 0;
@@ -2855,8 +3129,8 @@ onBeforeUnmount(() => {
 }
 
 .ico {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -2867,6 +3141,9 @@ onBeforeUnmount(() => {
 .ico-key {
   color: var(--warning);
 }
+.ico-folder { color: #f3b52e; }
+.ico-folder :deep(svg) { fill: #ffd66e; }
+.ico-package, .ico-archive { color: #f18a23; }
 
 .ico-link {
   color: color-mix(in srgb, var(--accent) 58%, #9b6cff);
@@ -2948,133 +3225,82 @@ onBeforeUnmount(() => {
 }
 
 .transfers {
-  flex: 0 0 auto;
-  border-top: 1px solid var(--border);
-  padding: 0 10px;
+  flex: 0 0 118px;
+  min-height: 118px;
+  padding: 8px 12px 12px;
   overflow: hidden;
-  background: var(--surface-pane-bar);
+  background: var(--chrome-bg);
+  border-top: 1px solid var(--border);
 }
-
-.transfers.open {
-  padding: 7px 10px;
-}
-
 .transfers-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 4px;
+  height: 28px;
+  margin-bottom: 8px;
 }
-
-.transfers-title {
-  font-size: 11.5px;
-  color: var(--text);
-}
-
 .transfer-open {
   display: inline-flex;
-  height: 24px;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.transfer-open.active { color: var(--accent); background: var(--accent-soft); }
+.transfer-count { padding: 0 4px; font-variant-numeric: tabular-nums; border-radius: 4px; background: var(--accent-soft); font-size: 10px; }
+.transfer-running { color: var(--accent); font-size: 10px; white-space: nowrap; }
+.transfer-compact {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 60px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.transfer-compact.bad { border-color: var(--danger-border); }
+.transfer-preview {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 32px minmax(60px, 1fr) minmax(88px, 0.8fr) auto;
+  gap: 8px;
+  align-items: center;
   padding: 0;
-  color: inherit;
+  text-align: left;
+  color: var(--text);
   background: transparent;
   border: 0;
   cursor: pointer;
 }
-
-.transfer-open:disabled {
-  cursor: default;
+.transfer-file-icon { height: 36px; display: grid; place-items: center; color: var(--accent); background: var(--accent-soft); border-radius: 6px; }
+.t-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 11px; }
+.transfer-progress { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.t-size { font-size: 10px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.t-bar { display: block; height: 6px; border-radius: 4px; background: var(--panel-3); overflow: hidden; }
+.t-fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.15s linear; }
+.t-state { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.t-state.ok { color: var(--ok); }
+.t-state.bad { color: var(--danger); }
+.transfer-empty { height: 60px; display: grid; place-items: center; color: var(--muted); background: var(--panel); border: 1px dashed var(--border); border-radius: 8px; font-size: 11px; }
+@container (max-width: 450px) {
+  .transfer-preview { grid-template-columns: 26px minmax(60px, 1fr) 90px auto; gap: 6px; }
+  .t-state > span, .transfer-running { display: none; }
+  .transfer-file-icon { height: 32px; }
 }
-
-.transfer-count {
-  display: inline-grid;
-  min-width: 18px;
-  height: 18px;
-  place-items: center;
-  padding: 0 4px;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 4px;
-  font-size: 10px;
+@container (max-width: 350px) {
+  .transfer-preview { grid-template-columns: minmax(40px, 1fr) 88px auto; }
+  .transfer-file-icon { display: none; }
+  .transfers-head { gap: 3px; }
+  .transfer-open { padding-inline: 5px; }
 }
-
-.transfer-running {
-  color: var(--accent);
-  font-size: 10.5px;
-}
-
-.summary {
-  font-size: 11px;
-}
-
-.summary.ok {
-  color: var(--ok);
-}
-
-.summary.bad {
-  color: var(--danger);
-}
-
-.transfer {
-  display: grid;
-  grid-template-columns: minmax(90px, 1.4fr) 108px minmax(60px, 1fr) minmax(70px, 1fr);
-  align-items: center;
-  gap: 6px;
-  padding: 3px 0;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.transfer.bad {
-  color: var(--danger-text);
-}
-
-.transfer-compact {
-  min-height: 26px;
-  cursor: pointer;
-}
-
-.t-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-}
-
-.transfer.bad .t-name {
-  color: var(--danger-text);
-}
-
-.t-bar {
-  height: 6px;
-  border-radius: 4px;
-  background: var(--input);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.t-fill {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  transition: width 0.15s linear;
-}
-
-.t-state {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.t-state.ok {
-  color: var(--ok);
-}
-
-.t-state.bad {
-  color: var(--danger);
-}
-
 .transfer-center {
   width: min(820px, 94vw);
   height: min(640px, 84vh);
@@ -4007,6 +4233,71 @@ onBeforeUnmount(() => {
   color: var(--danger-text);
   background: var(--danger-bg);
   border-color: var(--danger-border);
+}
+
+.editor-search {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 4px 6px 4px 9px;
+  color: var(--muted-strong);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.editor-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+}
+
+.editor-search input::placeholder {
+  color: var(--muted);
+}
+
+.editor-search-count {
+  min-width: 52px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.editor-search-count.empty {
+  color: var(--danger-text);
+}
+
+.editor-search button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  color: var(--muted-strong);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.editor-search button:hover,
+.editor-search button:focus-visible,
+.editor-search button.active {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.editor-search-option {
+  width: 28px !important;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .spin {

@@ -41,22 +41,25 @@
   --shadow-popover: 0 14px 32px rgba(0, 0, 0, 0.45);
   --dock-tab-bg: rgba(17, 24, 32, 0.78);
   --dock-tab-hover: rgba(27, 38, 49, 0.94);
+  --sidebar-bg: linear-gradient(145deg, #151f2c, #111820 60%);
+  --chrome-bg: linear-gradient(110deg, #16202a, #111820);
+  --stats-width: 64px;
   --ui-font: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   color-scheme: dark;
 }
 
 :root[data-theme='light'] {
-  --bg: #f3f6fa;
+  --bg: #f2f6fb;
   --panel: #ffffff;
-  --panel-2: #f5f7f9;
-  --panel-3: #e9eef3;
+  --panel-2: #f5f8fc;
+  --panel-3: #eaf2fc;
   --input: #ffffff;
-  --border: #d7dee6;
-  --border-strong: #b9c5d1;
-  --text: #1c2733;
-  --muted: #667585;
-  --muted-strong: #445466;
-  --accent: #1677ff;
+  --border: #e0e8f2;
+  --border-strong: #c5d4e7;
+  --text: #192b50;
+  --muted: #7185a5;
+  --muted-strong: #415779;
+  --accent: #0866ff;
   --accent-hover: #0f68e0;
   --accent-soft: rgba(22, 119, 255, 0.12);
   --danger: #d92d20;
@@ -68,7 +71,7 @@
   --surface-tab: #f8fafc;
   --surface-subtle: #f7f9fb;
   --surface-terminal: #fbfcfe;
-  --surface-pane-bar: #eef2f6;
+  --surface-pane-bar: #f3f7fc;
   --overlay: rgba(30, 41, 59, 0.24);
   --modal-overlay: rgba(30, 41, 59, 0.26);
   --danger-border: #f4b5b0;
@@ -86,6 +89,8 @@
   --shadow-popover: 0 14px 32px rgba(31, 42, 55, 0.18);
   --dock-tab-bg: rgba(255, 255, 255, 0.8);
   --dock-tab-hover: rgba(245, 247, 249, 0.96);
+  --sidebar-bg: linear-gradient(145deg, #ffffff 0%, #eef5ff 38%, #f5f9fc 100%);
+  --chrome-bg: linear-gradient(110deg, #ffffff, #f2f7fc);
   color-scheme: light;
 }
 
@@ -157,27 +162,27 @@ code {
 .sidebar {
   width: 304px;
   min-width: 304px;
-  background: var(--panel);
+  background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 36px 14px 9px;
-  gap: 11px;
+  padding: 42px 16px 12px;
+  gap: 12px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-  min-height: 44px;
-  padding: 1px 8px 6px 34px;
+  gap: 12px;
+  min-height: 54px;
+  padding: 0 8px 8px 18px;
   --wails-draggable: drag;
 }
 
 .logo {
-  width: 34px;
-  height: 36px;
-  flex: 0 0 34px;
+  width: 42px;
+  height: 44px;
+  flex: 0 0 42px;
   display: block;
   object-fit: contain;
 }
@@ -190,18 +195,18 @@ code {
 
 .brand-name {
   font-weight: 700;
-  font-size: 16px;
+  font-size: 18px;
   letter-spacing: 0;
 }
 
 .brand-version {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 
 .brand-sub {
   margin-top: 1px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 
@@ -285,7 +290,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 4px -4px 2px;
+  margin: 4px -6px 2px;
   padding: 0 4px;
 }
 
@@ -298,8 +303,9 @@ code {
   border: 0;
   background: transparent;
   color: var(--muted-strong);
-  padding: 6px 5px;
-  font-size: 11.5px;
+  min-height: 32px;
+  padding: 7px 5px;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
 }
@@ -333,7 +339,7 @@ code {
 }
 
 .asset-group + .asset-group {
-  margin-top: 3px;
+  margin-top: 12px;
 }
 
 .group-assets {
@@ -347,9 +353,9 @@ code {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 48px;
-  padding: 6px 7px 6px 10px;
-  border-radius: 6px;
+  min-height: 60px;
+  padding: 9px 9px 9px 12px;
+  border-radius: 8px;
   border: 1px solid transparent;
   cursor: pointer;
 }
@@ -359,8 +365,9 @@ code {
 }
 
 .asset.selected {
-  background: rgba(47, 143, 255, 0.23);
-  border-color: rgba(47, 143, 255, 0.42);
+  background: var(--accent-soft);
+  border-color: rgba(47, 143, 255, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .asset:focus-visible {
@@ -381,15 +388,15 @@ code {
 }
 
 .asset-name {
-  font-size: 12.5px;
+  font-size: 13px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .asset-sub {
-  margin-top: 2px;
-  font-size: 10px;
+  margin-top: 5px;
+  font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -570,10 +577,10 @@ button.meta-link:hover {
   display: flex;
   align-items: stretch;
   gap: 4px;
-  min-height: 48px;
-  height: 48px;
+  min-height: 50px;
+  height: 50px;
   padding: 8px 12px 0;
-  background: var(--panel);
+  background: var(--chrome-bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
 }
@@ -600,7 +607,10 @@ button.meta-link:hover {
 .session-tab-list {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: min(50%, 720px);
+  /* Tabs may take up to half the strip (and never more than 720px), but on wide
+     windows the calc branch lets several 184px tabs fit before scrolling. The
+     430px reserve keeps the drag area, session counter and toolbar untouched. */
+  max-width: min(720px, max(50%, calc(100% - 430px)));
   display: flex;
   align-items: stretch;
   gap: 4px;
@@ -614,11 +624,20 @@ button.meta-link:hover {
 }
 
 .session-tab-list .tab {
-  flex: 0 0 150px;
+  flex: 0 0 184px;
+  /* WebKit (WKWebView) sizes this nested flex container from its children's
+     content width instead of their definite flex-basis, so the strip came out
+     ~50px too narrow and overflow-x silently clipped the right edge of the
+     active tab along with the new-connection button. An explicit width makes
+     the intrinsic size match the flex basis in every engine. */
+  width: 184px;
 }
 
-.session-tab-list .new-tab {
+.session-tabs .new-tab {
+  /* Same WebKit intrinsic-sizing quirk as the tabs: keep width equal to the
+     flex-basis so the button is never squeezed or clipped in the tab strip. */
   flex: 0 0 28px;
+  width: 28px;
 }
 
 .tab {
@@ -638,19 +657,22 @@ button.meta-link:hover {
 }
 
 .tab.active {
-  background: var(--panel-2);
+  background: var(--panel);
   color: var(--text);
   border-color: var(--border-strong);
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
 .tab-title {
+  flex: 1;
+  min-width: 0;
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .tab-state {
+  flex: 0 0 7px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -667,12 +689,17 @@ button.meta-link:hover {
 }
 
 .tab-close {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
   background: transparent;
   border: none;
   color: var(--muted);
   cursor: pointer;
   font-size: 11px;
-  padding: 2px 3px;
+  padding: 0;
   border-radius: 4px;
 }
 
@@ -683,14 +710,14 @@ button.meta-link:hover {
 
 .new-tab,
 .window-tool {
-  flex: 0 0 28px;
+  flex: 0 0 32px;
   align-self: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;

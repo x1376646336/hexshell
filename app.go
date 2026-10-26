@@ -1029,7 +1029,10 @@ fi
 printf 'mem='
 awk '$1 == "MemTotal:" { total=$2 } $1 == "MemAvailable:" { available=$2 } $1 == "MemFree:" { free=$2 } $1 == "Buffers:" { buffers=$2 } $1 == "Cached:" { cached=$2 } END { if (!available) available=free+buffers+cached; printf "%.0f %.0f\n", (total-available)*1024, total*1024 }' /proc/meminfo
 printf 'disk='
-df -Pk / 2>/dev/null | awk 'NR == 2 { printf "%.0f %.0f\n", $3*1024, $2*1024 }'`
+df -Pk / 2>/dev/null | awk 'NR == 2 { printf "%.0f %.0f\n", $3*1024, $2*1024 }'
+if [ -r /proc/uptime ]; then
+  awk '{ printf "uptime=%.0f\n", int($1) }' /proc/uptime
+fi`
 
 func parseRemoteStatsPair(value string) (int64, int64, error) {
 	fields := strings.Fields(value)
@@ -1048,7 +1051,7 @@ func parseRemoteStatsPair(value string) (int64, int64, error) {
 }
 
 func parseRemoteStatsOutput(raw string, sampledAt int64) (model.RemoteStats, error) {
-	stats := model.RemoteStats{SampledAt: sampledAt}
+	stats := model.RemoteStats{SampledAt: sampledAt, UptimeSec: -1}
 	seen := make(map[string]bool, 5)
 	for _, line := range strings.Split(raw, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
@@ -1056,6 +1059,11 @@ func parseRemoteStatsOutput(raw string, sampledAt int64) (model.RemoteStats, err
 			continue
 		}
 		switch key {
+		case "uptime":
+			// 运行时间是可选信息；受限环境读不到时仍保留其他监控数据。
+			if seconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil && seconds >= 0 {
+				stats.UptimeSec = seconds
+			}
 		case "cpu":
 			var err error
 			stats.CPUTotal, stats.CPUIdle, err = parseRemoteStatsPair(value)

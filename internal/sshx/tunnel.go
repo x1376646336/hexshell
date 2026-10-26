@@ -21,6 +21,7 @@ type runningTunnel struct {
 	stopOnce  sync.Once
 	state     string
 	message   string
+	startedAt time.Time
 }
 
 // StartTunnel starts a forwarding rule on a live session.
@@ -61,7 +62,8 @@ func (m *Manager) StartTunnel(sessionID string, t model.Tunnel) (model.TunnelSta
 		return st, fmt.Errorf("启动隧道失败: %w", err)
 	}
 
-	rt := &runningTunnel{tunnel: t, sessionID: sessionID, listener: listener, state: "running"}
+	startedAt := time.Now().UTC()
+	rt := &runningTunnel{tunnel: t, sessionID: sessionID, listener: listener, state: "running", startedAt: startedAt}
 	s.tunnelMu.Lock()
 	if s.tunnels == nil {
 		s.tunnels = map[string]*runningTunnel{}
@@ -77,7 +79,8 @@ func (m *Manager) StartTunnel(sessionID string, t model.Tunnel) (model.TunnelSta
 	st := model.TunnelStatus{
 		TunnelID: t.ID, AssetID: s.AssetID, Name: t.Name, State: "running",
 		BindIP: bindIP, BindPort: t.BindPort,
-		Message: describeTunnel(t, bindIP, t.BindPort),
+		StartedAt: startedAt.Format(time.RFC3339),
+		Message:   describeTunnel(t, bindIP, t.BindPort),
 	}
 	m.reportTunnel(st)
 	return st, nil
@@ -183,6 +186,7 @@ func (m *Manager) StopTunnel(sessionID, tunnelID string) error {
 	st := model.TunnelStatus{
 		TunnelID: tunnelID, AssetID: s.AssetID, Name: rt.tunnel.Name, State: "stopped",
 		BindIP: rt.tunnel.BindIP, BindPort: rt.tunnel.BindPort, Message: "已停止",
+		StartedAt: rt.startedAt.Format(time.RFC3339),
 	}
 	m.reportTunnel(st)
 	return nil
@@ -208,6 +212,7 @@ func (m *Manager) TunnelStatuses() []model.TunnelStatus {
 				TunnelID: rt.tunnel.ID, AssetID: s.AssetID, Name: rt.tunnel.Name,
 				State: rt.state, Message: describeTunnel(rt.tunnel, rt.tunnel.BindIP, rt.tunnel.BindPort),
 				BindIP: rt.tunnel.BindIP, BindPort: rt.tunnel.BindPort,
+				StartedAt: rt.startedAt.Format(time.RFC3339),
 			})
 		}
 		s.tunnelMu.Unlock()

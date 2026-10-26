@@ -187,6 +187,7 @@ type RemoteStats struct {
 	DiskTotal      int64 `json:"diskTotal"`
 	NetworkRxBytes int64 `json:"networkRxBytes"`
 	NetworkTxBytes int64 `json:"networkTxBytes"`
+	UptimeSec      int64 `json:"uptimeSec"`
 	SampledAt      int64 `json:"sampledAt"`
 }
 
@@ -314,13 +315,14 @@ type SyncRecord struct {
 
 // TunnelStatus reports one running or stopped forwarding rule.
 type TunnelStatus struct {
-	TunnelID string `json:"tunnelID"`
-	AssetID  string `json:"assetID"`
-	Name     string `json:"name"`
-	State    string `json:"state"` // running | stopped | error
-	Message  string `json:"message"`
-	BindIP   string `json:"bindIp"`
-	BindPort int    `json:"bindPort"`
+	TunnelID  string `json:"tunnelID"`
+	AssetID   string `json:"assetID"`
+	Name      string `json:"name"`
+	State     string `json:"state"` // running | stopped | error
+	Message   string `json:"message"`
+	BindIP    string `json:"bindIp"`
+	BindPort  int    `json:"bindPort"`
+	StartedAt string `json:"startedAt"`
 }
 
 // ---------- command history and quick commands ----------

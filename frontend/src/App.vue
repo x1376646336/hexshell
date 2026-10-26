@@ -88,7 +88,7 @@ import SettingsDialog from './components/SettingsDialog.vue'
 import SftpPanel from './components/SftpPanel.vue'
 import TerminalPane from './components/TerminalPane.vue'
 import TunnelManager from './components/TunnelManager.vue'
-import hexShellLogo from './assets/images/hexshell-logo.svg'
+import hexShellLogo from './assets/images/hexshell-logo.png'
 import {
   applyParams,
   b64Encode,
@@ -204,6 +204,7 @@ const categoryName = ref('')
 const categoryError = ref('')
 const categorySaving = ref(false)
 const rootBusy = ref(false)
+const statsCollapsed = ref(false)
 // The reason the last connection attempt failed. A toast disappears after a few
 // seconds, which leaves the user staring at an unchanged screen with no clue.
 const lastError = ref('')
@@ -1245,7 +1246,12 @@ function handleAppShortcut(action: string) {
   if (pureTerm.value) return
   if (action === 'new-tab') void openNewTab()
   else if (action === 'close-current') closeCurrent()
-  else if (action === 'search') void paneApi()?.openSearch()
+  else if (action === 'search') {
+    // When the SFTP online editor is open, route Cmd/Ctrl+F to its file search
+    // instead of opening the terminal scrollback search underneath it.
+    if (sftpRef.value?.openEditorSearch?.()) return
+    void paneApi()?.openSearch()
+  }
   else if (action === 'clear') doClear()
   else if (action === 'previous-tab') cycleTab(-1)
   else if (action === 'next-tab') cycleTab(1)
@@ -2106,8 +2112,6 @@ async function verifyDropRouting(panelDir: string) {
       </div>
 
       <footer class="meta">
-        <button class="meta-link" title="资产配置" @click="settingsOpen = true"><SettingsIcon :size="12" />资产配置</button>
-        <span class="meta-sep"></span>
         <span class="meta-link" :title="info?.knownHostsPath"><KeyRound :size="12" />主机指纹</span>
         <span class="meta-path" :title="info?.knownHostsPath">{{ info?.knownHostsPath ?? '…' }}</span>
       </footer>
@@ -2138,8 +2142,11 @@ async function verifyDropRouting(panelDir: string) {
             <button class="tab-close" title="关闭" aria-label="关闭会话" @click.stop="requestCloseTab(tab)"><X :size="12" /></button>
           </div>
           <div v-if="!tabs.length" class="tab-empty">未打开会话</div>
-          <button class="new-tab" title="新建连接" aria-label="新建连接" @click="startCreate"><Plus :size="15" /></button>
         </div>
+        <!-- Keep the new-connection button outside the scrollable tab list: when
+             many sessions overflow the strip it must stay clickable instead of
+             scrolling out of view with the tabs. -->
+        <button class="new-tab" title="新建连接" aria-label="新建连接" @click="startCreate"><Plus :size="15" /></button>
         <div class="tabs-spacer window-drag-region" aria-hidden="true"></div>
         <div v-if="tabs.length" class="tabs-count">{{ allPanes.length }} 个会话</div>
         <div v-if="activeTab && !activeTab.connecting && !activeTab.connectError" class="session-tools">
@@ -2216,7 +2223,7 @@ async function verifyDropRouting(panelDir: string) {
         <button class="btn ghost" @click="lastError = ''">关闭</button>
       </div>
 
-      <div class="body" :class="{ 'with-remote-stats': showRemoteStatsRail }">
+      <div class="body" :class="{ 'with-remote-stats': showRemoteStatsRail }" :style="{ '--stats-width': statsCollapsed ? '36px' : '64px' }">
         <div class="panes">
           <div
             v-for="tab in tabs"
@@ -2403,6 +2410,8 @@ async function verifyDropRouting(panelDir: string) {
           :session-id="focusedPane"
           :active="true"
           :enabled="true"
+          :collapsed="statsCollapsed"
+          @toggle="statsCollapsed = !statsCollapsed"
         />
       </div>
     </main>
@@ -2439,7 +2448,7 @@ async function verifyDropRouting(panelDir: string) {
           <KeyRound :size="14" /><span>{{ rootBusy ? '正在提权…' : 'Root 文件权限' }}</span>
         </button>
         <button v-if="!pureTerm" role="menuitem" @click="runSessionMenuAction('tunnel')">
-          <Waypoints :size="14" /><span>SSH 隧道</span>
+          <Waypoints :size="14" /><span>端口转发</span>
         </button>
         <div class="session-menu-separator"></div>
         <button role="menuitem" @click="runSessionMenuAction('copy')">
@@ -2579,6 +2588,7 @@ async function verifyDropRouting(panelDir: string) {
       v-if="tunnelOpen"
       :assets="assets"
       :session-id="focusedPane"
+      :asset-id="activeTab?.assetId ?? ''"
       @close="tunnelOpen = false"
     />
     <DeployJarDialog
@@ -2693,8 +2703,9 @@ async function verifyDropRouting(panelDir: string) {
 }
 .create-connection {
   width: 100%;
-  min-height: 38px;
-  font-size: 12.5px;
+  min-height: 42px;
+  font-size: 13px;
+  border-radius: 8px;
   box-shadow: 0 5px 14px rgba(22, 119, 255, 0.18);
 }
 .side-row {
@@ -2704,6 +2715,7 @@ async function verifyDropRouting(panelDir: string) {
 }
 .side-row .btn {
   min-width: 0;
+  min-height: 32px;
   padding: 6px 4px;
   gap: 4px;
   font-size: 10.5px;
@@ -2717,7 +2729,7 @@ async function verifyDropRouting(panelDir: string) {
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 34px;
+  min-height: 36px;
   padding: 0 9px;
   background: var(--input);
   border: 1px solid var(--border);
@@ -2795,7 +2807,7 @@ async function verifyDropRouting(panelDir: string) {
   align-self: center;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
 }
 .session-tool.on {
   color: var(--accent);
@@ -3173,10 +3185,10 @@ async function verifyDropRouting(panelDir: string) {
 .workspace-stats {
   position: relative;
   z-index: 6;
-  flex: 0 0 54px;
+  flex: 0 0 var(--stats-width);
 }
 .body.with-remote-stats .sftp-edge-toggle.closed {
-  right: 54px;
+  right: var(--stats-width);
 }
 
 /* A toast vanishes after a few seconds; this keeps the failure on screen until
@@ -3377,7 +3389,7 @@ async function verifyDropRouting(panelDir: string) {
 }
 .right-panel {
   min-width: 280px;
-  max-width: 900px;
+  max-width: min(900px, calc(100% - 300px));
   border-left: 1px solid var(--border);
   background: var(--panel);
   overflow: hidden;
@@ -3397,15 +3409,15 @@ async function verifyDropRouting(panelDir: string) {
   background: var(--accent-soft);
 }
 .sftp-edge-toggle {
-  width: 28px;
-  height: 66px;
+  width: 22px;
+  height: 48px;
   display: grid;
   place-items: center;
   padding: 0;
   color: var(--muted-strong);
   background: var(--dock-tab-bg);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-popover);
+  box-shadow: 0 2px 8px rgba(20, 40, 70, 0.08);
   backdrop-filter: blur(8px);
   cursor: pointer;
   z-index: 7;
@@ -3597,8 +3609,8 @@ async function verifyDropRouting(panelDir: string) {
   }
 
   .body.with-remote-stats .right-panel {
-    right: 54px;
-    max-width: calc(100% - 54px);
+    right: var(--stats-width);
+    max-width: calc(100% - var(--stats-width));
   }
 
   .panel-splitter {

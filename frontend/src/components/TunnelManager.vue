@@ -1,5 +1,17 @@
 <script lang="ts" setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  ArrowRight,
+  CircleHelp,
+  Monitor,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Server,
+  Share2,
+  Trash2,
+  X,
+} from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 import {
@@ -11,7 +23,7 @@ import {
 } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
 
-const props = defineProps<{ assets: model.Asset[]; sessionId: string }>()
+const props = defineProps<{ assets: model.Asset[]; sessionId: string; assetId: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 type TunnelKind = 'local' | 'remote' | 'localSocks5' | 'remoteSocks5'
@@ -23,6 +35,13 @@ const TUNNEL_TYPES: Array<{ value: TunnelKind; label: string }> = [
   { value: 'remoteSocks5', label: '远程 SOCKS5' },
 ]
 
+const FORM_TUNNEL_TYPES: Array<{ value: TunnelKind; label: string }> = [
+  { value: 'local', label: '本地转发 (Local)' },
+  { value: 'remote', label: '远程转发 (Remote)' },
+  { value: 'localSocks5', label: '动态 SOCKS5' },
+  { value: 'remoteSocks5', label: '远程 SOCKS5' },
+]
+
 const SOCKS_TYPES: TunnelKind[] = ['localSocks5', 'remoteSocks5']
 const REMOTE_TYPES: TunnelKind[] = ['remote', 'remoteSocks5']
 
@@ -31,6 +50,8 @@ const statuses = ref<model.TunnelStatus[]>([])
 const loadingStatuses = ref(false)
 const error = ref('')
 const notice = ref('')
+const viewMode = ref<'rules' | 'new'>('rules')
+const now = ref(Date.now())
 
 /** Two-step delete confirmation: the tunnel id awaiting the second click. */
 const confirmDeleteId = ref('')
@@ -45,6 +66,7 @@ const saving = ref(false)
 const localTunnels = ref<Record<string, model.Tunnel[]>>({})
 
 let offTunnelStatus: (() => void) | null = null
+let runtimeTimer: number | null = null
 
 const assets = computed<model.Asset[]>(() => (Array.isArray(props.assets) ? props.assets : []))
 const currentAsset = computed<model.Asset | null>(
@@ -60,6 +82,17 @@ const tunnels = computed<model.Tunnel[]>(() => {
 
 const isSocksEditor = computed(() => isSocks(editing.value?.type ?? 'local'))
 const isRemoteEditor = computed(() => REMOTE_TYPES.includes((editing.value?.type ?? 'local') as TunnelKind))
+const noteLength = computed(() => editing.value?.note?.length ?? 0)
+const visibleFormTunnelTypes = computed(() => {
+  if (editing.value?.type === 'remoteSocks5') return FORM_TUNNEL_TYPES
+  return FORM_TUNNEL_TYPES.slice(0, 3)
+})
+const listenLocalOnly = computed({
+  get: () => editing.value?.bindIp === '127.0.0.1',
+  set: (value: boolean) => {
+    if (editing.value) editing.value.bindIp = value ? '127.0.0.1' : '0.0.0.0'
+  },
+})
 
 /** Live status for one tunnel, if the backend currently knows about it. */
 function statusFor(tunnelID: string): model.TunnelStatus | null {
@@ -94,9 +127,24 @@ function typeLabel(type: string): string {
   return found ? found.label : type
 }
 
+function typeDisplayLabel(type: string): string {
+  if (type === 'local') return '本地转发'
+  if (type === 'remote') return '远程转发'
+  if (type === 'localSocks5') return '动态 SOCKS5'
+  if (type === 'remoteSocks5') return '远程 SOCKS5'
+  return typeLabel(type)
+}
+
+function typeDescription(type: TunnelKind): string {
+  if (type === 'local') return '将本地端口转发到远程主机'
+  if (type === 'remote') return '将远程主机端口转发到本地'
+  if (type === 'localSocks5') return '建立 SOCKS5 代理，支持多目标访问'
+  return '在远程主机建立 SOCKS5 代理'
+}
+
 function targetLabel(t: model.Tunnel): string {
   if (isSocks(t.type)) {
-    return isRemote(t.type) ? '远端 SOCKS 代理' : '本机 SOCKS 代理'
+    return '—'
   }
   return `${t.targetHost || '—'}:${t.targetPort || '—'}`
 }
@@ -111,9 +159,7 @@ function socksEndpoint(t: model.Tunnel): string {
 }
 
 function defaultAssetId(): string {
-  const match = assets.value.find((a) => a.id === props.sessionId)
-  if (match) return match.id
-  return assets.value.length > 0 ? assets.value[0].id : ''
+  return props.assetId || ''
 }
 
 /** Refresh the status list; failures stay visible. */
@@ -137,6 +183,7 @@ function applyStatus(status: model.TunnelStatus) {
 
 onMounted(async () => {
   selectedAssetId.value = defaultAssetId()
+  runtimeTimer = window.setInterval(() => { now.value = Date.now() }, 1000)
   offTunnelStatus = EventsOn('tunnel:status', (payload: model.TunnelStatus) => {
     if (!payload || payload.assetID !== selectedAssetId.value) return
     applyStatus(payload)
@@ -145,11 +192,17 @@ onMounted(async () => {
     }
   })
   await refreshStatuses()
+  if (selectedAssetId.value) {
+    openNew()
+    viewMode.value = 'rules'
+  }
 })
 
 onBeforeUnmount(() => {
   offTunnelStatus?.()
   offTunnelStatus = null
+  if (runtimeTimer !== null) window.clearInterval(runtimeTimer)
+  runtimeTimer = null
 })
 
 // Adopt parent updates (for example after the asset list is refreshed), but keep
@@ -163,6 +216,23 @@ watch(
     localTunnels.value = {}
   },
   { deep: false },
+)
+
+watch(
+  () => props.assetId,
+  (id) => {
+    selectedAssetId.value = id || ''
+    viewMode.value = 'rules'
+    if (id) {
+      openNew()
+      viewMode.value = 'rules'
+    }
+    else {
+      editorOpen.value = false
+      editing.value = null
+    }
+  },
+  { immediate: true },
 )
 
 function selectAsset(id: string) {
@@ -191,6 +261,7 @@ function openNew() {
     color: '',
   })
   editorOpen.value = true
+  viewMode.value = 'new'
 }
 
 function openEdit(t: model.Tunnel) {
@@ -210,11 +281,13 @@ function openEdit(t: model.Tunnel) {
     color: t.color,
   })
   editorOpen.value = true
+  viewMode.value = 'new'
 }
 
 function closeEditor() {
   editorOpen.value = false
   editing.value = null
+  viewMode.value = 'rules'
 }
 
 function validate(t: model.Tunnel): string {
@@ -242,6 +315,7 @@ async function saveEditor() {
     return
   }
 
+  const wasRunning = Boolean(t.id && props.sessionId && stateOf(t.id) === 'running')
   saving.value = true
   try {
     const saved = await SaveTunnel(
@@ -268,7 +342,21 @@ async function saveEditor() {
     else current.push(saved)
     localTunnels.value = { ...localTunnels.value, [selectedAssetId.value]: current }
     closeEditor()
-    notice.value = '已保存隧道配置。'
+    if (wasRunning && props.sessionId) {
+      await StopTunnel(props.sessionId, saved.id)
+      statuses.value = statuses.value.filter((s) => s.tunnelID !== saved.id)
+    }
+    if (!saved.disabled && props.sessionId) {
+      try {
+        const status = await StartTunnel(props.sessionId, saved.id)
+        applyStatus(status)
+        notice.value = `${saved.name || saved.id}：已保存并启用`
+      } catch (e) {
+        error.value = `配置已保存，但启动失败：${errorText(e)}`
+      }
+    } else {
+      notice.value = '已保存端口转发配置。'
+    }
   } catch (e) {
     error.value = `保存隧道失败：${errorText(e)}`
   } finally {
@@ -286,6 +374,10 @@ async function doDelete(t: model.Tunnel) {
   error.value = ''
   busyTunnelId.value = t.id
   try {
+    if (props.sessionId && stateOf(t.id) === 'running') {
+      await StopTunnel(props.sessionId, t.id)
+      statuses.value = statuses.value.filter((s) => s.tunnelID !== t.id)
+    }
     await DeleteTunnel(selectedAssetId.value, t.id)
     localTunnels.value = {
       ...localTunnels.value,
@@ -332,178 +424,146 @@ async function stop(t: model.Tunnel) {
     busyTunnelId.value = ''
   }
 }
+
+function statusStartedAt(tunnelID: string): number {
+  const started = statusFor(tunnelID)?.startedAt
+  const value = started ? Date.parse(started) : NaN
+  return Number.isFinite(value) ? value : 0
+}
+
+function runtimeLabel(tunnelID: string): string {
+  const started = statusStartedAt(tunnelID)
+  if (!started || stateOf(tunnelID) !== 'running') return '—'
+  const seconds = Math.max(0, Math.floor((now.value - started) / 1000))
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `${days}天 ${hours}小时`
+  if (hours > 0) return `${hours}小时 ${minutes}分钟`
+  return `${Math.max(1, minutes)}分钟`
+}
+
+function typeIcon(type: string) {
+  if (type === 'remote') return Server
+  if (isSocks(type)) return Share2
+  return Monitor
+}
+
+function typeBadgeClass(type: string): string {
+  if (type === 'remote' || type === 'remoteSocks5') return 'remote'
+  if (isSocks(type)) return 'socks'
+  return 'local'
+}
 </script>
 
 <template>
   <div class="modal-backdrop">
     <div class="modal">
       <header class="modal-head">
-        <h2>隧道管理</h2>
-        <button class="mini" title="关闭" @click="emit('close')">✕</button>
+        <div class="modal-title-wrap">
+          <span class="modal-icon"><Share2 :size="25" /></span>
+          <div>
+            <h2>端口转发</h2>
+            <p>当前会话：{{ currentAsset ? (currentAsset.name || `${currentAsset.user || ''}@${currentAsset.host}`) : '未连接' }}</p>
+          </div>
+        </div>
+        <button class="close-btn" title="关闭" aria-label="关闭端口转发" @click="emit('close')"><X :size="18" /></button>
       </header>
 
       <div class="toolbar">
-        <label class="field host">
-          <span>主机</span>
-          <select v-model="selectedAssetId" @change="selectAsset(selectedAssetId)">
-            <option v-if="assets.length === 0" value="">（没有可用主机）</option>
-            <option v-for="a in assets" :key="a.id" :value="a.id">
-              {{ a.name || `${a.user}@${a.host}` }}
-            </option>
-          </select>
-        </label>
-        <label class="field status-filter">
-          <span>运行状态（{{ statuses.length }} 条）</span>
-          <button class="btn" :disabled="loadingStatuses" @click="refreshStatuses">
-            {{ loadingStatuses ? '刷新中…' : '刷新状态' }}
-          </button>
-        </label>
-        <button class="btn primary new" :disabled="selectedAssetId === ''" @click="openNew">
-          ＋ 新增隧道
-        </button>
+        <div class="view-tabs" role="tablist" aria-label="端口转发视图">
+          <button class="view-tab" :class="{ active: viewMode === 'rules' }" role="tab" :aria-selected="viewMode === 'rules'" @click="viewMode = 'rules'">端口映射规则</button>
+          <button class="view-tab" :class="{ active: viewMode === 'new' }" role="tab" :aria-selected="viewMode === 'new'" @click="openNew">新建端口映射</button>
+        </div>
+        <span class="toolbar-spacer"></span>
+        <button class="btn icon-btn" :disabled="loadingStatuses" title="刷新状态" @click="refreshStatuses"><RefreshCw :size="14" :class="{ spin: loadingStatuses }" /></button>
+        <button class="btn primary new" :disabled="selectedAssetId === ''" @click="openNew"><Plus :size="15" /> 新建端口映射</button>
       </div>
 
       <div class="modal-body">
         <p v-if="error" class="error">{{ error }}</p>
         <p v-if="notice" class="notice">{{ notice }}</p>
 
-        <p v-if="assets.length === 0" class="empty">还没有保存的主机，先创建连接再配置隧道。</p>
-        <p v-else-if="tunnels.length === 0" class="empty">
-          「{{ currentAsset?.name || currentAsset?.host || '当前主机' }}」还没有隧道规则。
-        </p>
-
-        <table v-else class="tunnels">
-          <thead>
-            <tr>
-              <th>类型</th>
-              <th>绑定</th>
-              <th>目标</th>
-              <th>自动启动</th>
-              <th>运行状态</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <template v-for="t in tunnels" :key="t.id">
-              <tr :class="{ disabled: t.disabled }">
-                <td>
-                  <div class="name">{{ t.name || '(未命名)' }}</div>
-                  <div class="sub">{{ typeLabel(t.type) }}</div>
-                </td>
-                <td class="mono">{{ t.bindIp || '127.0.0.1' }}:{{ t.bindPort }}</td>
-                <td class="mono">
-                  {{ targetLabel(t) }}
-                  <div v-if="isSocks(t.type) && !isRemote(t.type)" class="sub">
-                    浏览器 SOCKS5 填 {{ socksEndpoint(t) }}
-                  </div>
-                </td>
-                <td>{{ t.autoStart ? '是' : '否' }}</td>
-                <td>
-                  <span class="state" :class="stateOf(t.id)">{{ stateLabel(t.id) }}</span>
-                  <div v-if="statusFor(t.id)?.message" class="sub">{{ statusFor(t.id)?.message }}</div>
-                </td>
-                <td class="actions">
-                  <button
-                    v-if="stateOf(t.id) === 'running'"
-                    class="mini"
-                    :disabled="busyTunnelId === t.id"
-                    @click="stop(t)"
-                  >
-                    停止
-                  </button>
-                  <button
-                    v-else
-                    class="mini"
-                    :disabled="busyTunnelId === t.id || !sessionId"
-                    :title="sessionId ? '在当前会话上启动' : '当前没有可用会话'"
-                    @click="start(t)"
-                  >
-                    启动
-                  </button>
-                  <button class="mini" @click="openEdit(t)">编辑</button>
-                  <button class="mini danger" @click="askDelete(t.id)">删除</button>
-                </td>
+        <p v-if="!currentAsset" class="empty">当前没有可用 SSH 会话，请先建立连接。</p>
+        <section v-else class="rules-card">
+          <div v-if="tunnels.length === 0" class="empty table-empty">当前会话还没有端口映射规则。</div>
+          <table v-else class="tunnels">
+            <thead>
+              <tr>
+                <th>#</th><th>类型</th><th>本地地址</th><th></th><th>目标地址</th><th>状态</th><th>运行时长</th><th>操作</th>
               </tr>
-              <tr v-if="confirmDeleteId === t.id" class="confirm-row">
-                <td colspan="6">
-                  <div class="confirm">
-                    <span>确定删除隧道「{{ t.name || t.id }}」？正在运行的会话不会被自动关闭。</span>
-                    <div class="confirm-actions">
-                      <button class="btn ghost" @click="confirmDeleteId = ''">取消</button>
-                      <button class="btn danger" :disabled="busyTunnelId === t.id" @click="doDelete(t)">
-                        {{ busyTunnelId === t.id ? '删除中…' : '确认删除' }}
-                      </button>
+            </thead>
+            <tbody>
+              <template v-for="(t, index) in tunnels" :key="t.id">
+                <tr :class="{ disabled: t.disabled }">
+                  <td class="index">{{ index + 1 }}</td>
+                  <td>
+                    <div class="type-badge" :class="typeBadgeClass(t.type)"><component :is="typeIcon(t.type)" :size="13" />{{ typeDisplayLabel(t.type) }}</div>
+                  </td>
+                  <td class="mono">{{ t.bindIp || '127.0.0.1' }}:{{ t.bindPort }}</td>
+                  <td class="arrow"><ArrowRight :size="15" /></td>
+                  <td class="mono">{{ targetLabel(t) }}</td>
+                  <td>
+                    <span class="state-dot" :class="stateOf(t.id)"></span><span class="state" :class="stateOf(t.id)">{{ stateLabel(t.id) }}</span>
+                  </td>
+                  <td class="runtime">{{ runtimeLabel(t.id) }}</td>
+                  <td class="actions">
+                    <button class="switch" :class="{ on: stateOf(t.id) === 'running' }" :disabled="busyTunnelId === t.id || !sessionId" :aria-label="stateOf(t.id) === 'running' ? '停止转发' : '启动转发'" @click="stateOf(t.id) === 'running' ? stop(t) : start(t)"><span></span></button>
+                    <button class="icon-action" title="编辑" @click="openEdit(t)"><Pencil :size="15" /></button>
+                    <button class="icon-action danger" title="删除" @click="askDelete(t.id)"><Trash2 :size="15" /></button>
+                  </td>
+                </tr>
+                <tr v-if="confirmDeleteId === t.id" class="confirm-row">
+                  <td colspan="8">
+                    <div class="confirm">
+                      <span>确定删除隧道「{{ t.name || t.id }}」？正在运行的转发会先停止。</span>
+                      <div class="confirm-actions">
+                        <button class="btn ghost" @click="confirmDeleteId = ''">取消</button>
+                        <button class="btn danger" :disabled="busyTunnelId === t.id" @click="doDelete(t)">{{ busyTunnelId === t.id ? '删除中…' : '确认删除' }}</button>
+                      </div>
                     </div>
-                  </div>
-                </td>
-              </tr>
-              <tr v-if="isSocks(t.type)" class="hint-row">
-                <td colspan="6">
-                  SOCKS5 使用提示：把浏览器或插件的代理设置为 SOCKS5
-                  <code>{{ socksEndpoint(t) }}</code>（无需用户名密码）。
-                  <template v-if="isRemote(t.type)">
-                    远程 SOCKS5 在服务器侧监听，需在 sshd_config 中设置
-                    <code>AllowTcpForwarding yes</code>。
-                  </template>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </section>
 
         <section v-if="editorOpen && editing" class="editor">
-          <h3>{{ editing.id === '' ? '新增隧道' : '编辑隧道' }}</h3>
+          <h3>{{ editing.id === '' ? '新建端口映射' : '编辑端口映射' }}</h3>
+          <p class="editor-intro">选择转发类型并填写监听和目标地址，保存后可立即启用。</p>
 
-          <div class="row">
-            <label class="field grow">
-              <span>名称</span>
-              <input v-model="editing.name" placeholder="留空自动使用 绑定IP:端口" />
-            </label>
-            <label class="field">
-              <span>类型</span>
-              <select v-model="editing.type">
-                <option v-for="t in TUNNEL_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
-              </select>
-            </label>
+          <div class="form-label">转发类型</div>
+          <div class="type-options">
+            <button v-for="t in visibleFormTunnelTypes" :key="t.value" type="button" class="type-option" :class="{ selected: editing.type === t.value }" @click="editing.type = t.value">
+              <span class="type-option-icon"><component :is="typeIcon(t.value)" :size="20" /></span>
+              <span class="type-option-copy"><strong>{{ t.label }}</strong><small>{{ typeDescription(t.value) }}</small></span>
+              <span v-if="editing.type === t.value" class="type-option-check">✓</span>
+            </button>
           </div>
 
-          <div class="row">
-            <label class="field grow">
-              <span>绑定 IP</span>
-              <input v-model="editing.bindIp" placeholder="127.0.0.1" />
-            </label>
-            <label class="field narrow">
-              <span>绑定端口</span>
-              <input v-model.number="editing.bindPort" type="number" min="1" max="65535" />
-            </label>
+          <div class="address-grid">
+            <div class="address-field">
+              <div class="field-title">本地地址 <CircleHelp :size="14" /></div>
+              <div class="address-inputs">
+                <input v-model="editing.bindIp" aria-label="本地 IP" placeholder="127.0.0.1" />
+                <input v-model.number="editing.bindPort" aria-label="本地端口" type="number" min="1" max="65535" placeholder="8080" />
+              </div>
+              <label class="check local-only"><input v-model="listenLocalOnly" type="checkbox" />仅监听本地地址（127.0.0.1）<CircleHelp :size="14" /></label>
+            </div>
+            <div v-if="!isSocksEditor" class="address-field">
+              <div class="field-title">目标地址 <CircleHelp :size="14" /></div>
+              <div class="address-inputs target-inputs">
+                <input v-model="editing.targetHost" aria-label="目标 IP" placeholder="10.0.0.12" />
+                <input v-model.number="editing.targetPort" aria-label="目标端口" type="number" min="1" max="65535" placeholder="8080" />
+              </div>
+            </div>
+            <div v-else class="socks-tip"><Share2 :size="18" /><span>SOCKS5 会根据客户端请求动态连接目标地址，不需要填写目标 IP 和端口。</span></div>
           </div>
 
-          <div v-if="!isSocksEditor" class="row">
-            <label class="field grow">
-              <span>目标 IP</span>
-              <input v-model="editing.targetHost" placeholder="10.0.0.5 或 db.internal" />
-            </label>
-            <label class="field narrow">
-              <span>目标端口</span>
-              <input v-model.number="editing.targetPort" type="number" min="1" max="65535" />
-            </label>
-          </div>
-          <small v-else class="hint">SOCKS5 类型代理全部 TCP 流量，不需要填写目标地址与端口。</small>
-
-          <div class="checks">
-            <label class="check">
-              <input v-model="editing.autoStart" type="checkbox" />
-              <span>自动启动</span>
-            </label>
-            <label class="check">
-              <input v-model="editing.disabled" type="checkbox" />
-              <span>禁用</span>
-            </label>
-          </div>
-
-          <label class="field">
-            <span>备注</span>
-            <input v-model="editing.note" placeholder="可选" />
+          <label class="field note-field">
+            <span>备注（可选）</span>
+            <div class="note-input-wrap"><input v-model="editing.note" maxlength="50" placeholder="例如：数据库访问、本地开发调试等" /><em>{{ noteLength }}/50</em></div>
           </label>
 
           <small class="hint">
@@ -516,17 +576,9 @@ async function stop(t: model.Tunnel) {
 
           <div class="editor-actions">
             <button class="btn ghost" @click="closeEditor">取消</button>
-            <button class="btn primary" :disabled="saving" @click="saveEditor">
-              {{ saving ? '保存中…' : '保存隧道' }}
-            </button>
+            <button class="btn primary save" :disabled="saving" @click="saveEditor">{{ saving ? '保存中…' : '创建并启用' }}</button>
           </div>
         </section>
-
-        <p v-else-if="currentAsset" class="hint">
-          提示：远程转发类型需要在服务器的 sshd_config 中启用
-          <code>AllowTcpForwarding yes</code>；SOCKS5 可把浏览器或插件指向
-          <code>127.0.0.1:&lt;绑定端口&gt;</code>。
-        </p>
       </div>
 
       <footer class="modal-foot">
@@ -567,6 +619,41 @@ async function stop(t: model.Tunnel) {
   padding: 14px 16px;
   border-bottom: 1px solid var(--border);
 }
+.modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.modal-title-wrap p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.modal-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 10px;
+}
+.close-btn {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.close-btn:hover,
+.close-btn:focus-visible {
+  color: var(--text);
+  background: var(--surface-hover);
+}
 .modal-head h2 {
   margin: 0;
   font-size: 14px;
@@ -578,6 +665,44 @@ async function stop(t: model.Tunnel) {
   gap: 10px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--border);
+}
+.view-tabs {
+  display: flex;
+  align-self: stretch;
+  gap: 4px;
+}
+.view-tab {
+  position: relative;
+  padding: 0 12px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  font-size: 12px;
+}
+.view-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.view-tab span {
+  margin-left: 4px;
+  color: inherit;
+  font-size: 10px;
+}
+.toolbar-spacer {
+  flex: 1;
+}
+.icon-btn {
+  width: 34px;
+  justify-content: center;
+  padding-inline: 0;
+}
+.spin {
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 .field {
   display: flex;
@@ -655,6 +780,18 @@ table.tunnels {
   border-collapse: collapse;
   font-size: 12px;
 }
+table.tunnels th:first-child,
+table.tunnels td.index {
+  width: 28px;
+  color: var(--muted);
+  text-align: center;
+}
+table.tunnels th:nth-child(4),
+table.tunnels td.arrow {
+  width: 28px;
+  color: var(--muted);
+  text-align: center;
+}
 table.tunnels th {
   text-align: left;
   font-weight: 500;
@@ -676,6 +813,27 @@ tr.disabled .mono {
 .name {
   font-size: 12.5px;
 }
+.type-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.type-badge.local {
+  color: #1677ff;
+  background: rgba(22, 119, 255, 0.12);
+}
+.type-badge.remote {
+  color: #7c3aed;
+  background: rgba(124, 58, 237, 0.12);
+}
+.type-badge.socks {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.15);
+}
 .sub {
   font-size: 10.5px;
   color: var(--muted);
@@ -694,6 +852,24 @@ tr.disabled .mono {
   color: var(--muted);
   white-space: nowrap;
 }
+.state-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  vertical-align: middle;
+}
+.state-dot.running { background: var(--ok); }
+.state-dot.error { background: var(--danger); }
+.runtime {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted-strong);
+  white-space: nowrap;
+}
 .state.running {
   color: var(--ok);
   border-color: var(--success-border);
@@ -706,6 +882,45 @@ tr.disabled .mono {
   white-space: nowrap;
   text-align: right;
 }
+.switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  padding: 0;
+  background: var(--border-strong);
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.switch span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 0.16s ease;
+}
+.switch.on { background: var(--accent); }
+.switch.on span { transform: translateX(14px); }
+.switch:disabled { opacity: 0.5; cursor: default; }
+.icon-action {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  margin-left: 4px;
+  place-items: center;
+  color: var(--muted-strong);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.icon-action:hover { color: var(--text); background: var(--surface-hover); }
+.icon-action.danger:hover { color: var(--danger); }
 .hint-row td {
   border-bottom: 1px solid var(--border);
   color: var(--muted);
@@ -743,6 +958,11 @@ tr.disabled .mono {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.editor-intro {
+  margin: -6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
 }
 .editor h3 {
   margin: 0;
@@ -794,5 +1014,257 @@ tr.disabled .mono {
 }
 .empty {
   margin: 0;
+}
+
+/* Prototype-aligned layout: compact rule table followed by the inline creator. */
+.modal {
+  width: min(900px, calc(100vw - 48px));
+  max-width: 900px;
+  height: min(790px, calc(100vh - 44px));
+  border-radius: 14px;
+  border-color: rgba(214, 224, 238, 0.9);
+  box-shadow: 0 18px 60px rgba(39, 62, 91, 0.22);
+}
+.modal-head {
+  padding: 20px 22px 17px;
+}
+.modal-title-wrap {
+  gap: 14px;
+}
+.modal-title-wrap p {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.modal-head h2 {
+  font-size: 20px;
+  line-height: 1.2;
+}
+.modal-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+}
+.toolbar {
+  align-items: center;
+  gap: 14px;
+  min-height: 56px;
+  padding: 0 20px;
+}
+.view-tabs {
+  gap: 8px;
+}
+.view-tab {
+  padding: 0 15px;
+  font-size: 13px;
+}
+.view-tab span {
+  display: none;
+}
+.modal-body {
+  padding: 14px 20px 20px;
+  gap: 14px;
+}
+.modal-foot {
+  padding: 10px 20px;
+}
+.rules-card {
+  overflow: hidden;
+  border: 1px solid #e3eaf4;
+  border-radius: 10px;
+  background: var(--panel);
+}
+.table-empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--muted);
+}
+table.tunnels {
+  font-size: 13px;
+  background: var(--panel);
+}
+table.tunnels th {
+  padding: 10px;
+  font-size: 12px;
+  background: var(--surface-subtle);
+}
+table.tunnels td {
+  padding: 11px 10px;
+}
+.type-badge {
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.mono {
+  font-size: 12.5px;
+}
+.state {
+  font-size: 12px;
+}
+.editor {
+  border-top: 1px solid #e3eaf4;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  border-radius: 0;
+  padding: 8px 8px 0;
+  gap: 14px;
+  background: transparent;
+}
+.editor h3 {
+  font-size: 16px;
+  font-weight: 650;
+}
+.editor-intro {
+  margin-top: -7px;
+  font-size: 12px;
+}
+.form-label,
+.field-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.type-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.type-option {
+  position: relative;
+  min-height: 70px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid #dce5f1;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.type-option:hover,
+.type-option.selected {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(22, 119, 255, 0.05);
+}
+.type-option-icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  place-items: center;
+}
+.type-option-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+.type-option-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.type-option-copy small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.type-option-check {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: var(--accent);
+  border-radius: 0 7px 0 9px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.address-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+}
+.address-field {
+  min-width: 0;
+}
+.address-inputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px;
+  gap: 10px;
+  margin-top: 8px;
+}
+.address-inputs input {
+  height: 38px;
+  border-radius: 7px;
+}
+.local-only {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.socks-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 70px;
+  padding: 12px;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.note-field {
+  gap: 7px;
+}
+.note-input-wrap {
+  position: relative;
+}
+.note-input-wrap input {
+  width: 100%;
+  height: 38px;
+  padding-right: 48px;
+}
+.note-input-wrap em {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+  transform: translateY(-50%);
+}
+.editor-actions {
+  padding-top: 4px;
+}
+.editor-actions .save {
+  min-width: 120px;
+}
+@media (max-width: 760px) {
+  .modal {
+    width: calc(100vw - 24px);
+    height: calc(100vh - 24px);
+  }
+  .type-options,
+  .address-grid {
+    grid-template-columns: 1fr;
+  }
+  .toolbar {
+    flex-wrap: wrap;
+    padding: 0 12px;
+  }
+  .toolbar .new {
+    margin: 8px 0;
+  }
 }
 </style>

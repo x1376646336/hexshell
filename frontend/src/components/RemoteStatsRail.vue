@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, LoaderCircle } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronsRight, Clock3, Cpu, HardDrive, LoaderCircle, MemoryStick, Wifi } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { SessionStats } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
@@ -9,7 +9,10 @@ const props = defineProps<{
   sessionId: string
   active: boolean
   enabled: boolean
+  collapsed?: boolean
 }>()
+
+const emit = defineEmits<{ (event: 'toggle'): void }>()
 
 const POLL_MS = 2500
 
@@ -19,6 +22,8 @@ const uploadRate = ref<number | null>(null)
 const downloadRate = ref<number | null>(null)
 const loading = ref(false)
 const error = ref('')
+const cpuSamples = ref<number[]>([])
+const networkSamples = ref<number[]>([])
 
 let previous: model.RemoteStats | null = null
 let pollTimer: number | null = null
@@ -30,6 +35,20 @@ const diskAvailable = computed(() => {
   const current = snapshot.value
   return current ? Math.max(0, Number(current.diskTotal) - Number(current.diskUsed)) : null
 })
+const uptime = computed(() => {
+  const seconds = snapshot.value?.uptimeSec
+  if (seconds === undefined || seconds < 0) return { days: '--', time: '--:--' }
+  const hours = Math.floor(seconds / 3600) % 24
+  const minutes = Math.floor(seconds / 60) % 60
+  return { days: `${Math.floor(seconds / 86400)} 天`, time: `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}` }
+})
+
+function sparkline(samples: number[], maximum = 100): string {
+  return samples.map((value, index) => `${(index / 23) * 48},${22 - Math.min(1, value / maximum) * 19}`).join(' ')
+}
+
+const cpuLine = computed(() => sparkline(cpuSamples.value))
+const networkLine = computed(() => sparkline(networkSamples.value, Math.max(1, ...networkSamples.value)))
 
 function ratio(value?: number, total?: number): number | null {
   const current = Number(value)
@@ -82,6 +101,8 @@ function applySample(current: model.RemoteStats) {
   }
   previous = current
   snapshot.value = current
+  if (cpuPercent.value !== null) cpuSamples.value = [...cpuSamples.value, cpuPercent.value].slice(-24)
+  if (downloadRate.value !== null) networkSamples.value = [...networkSamples.value, downloadRate.value + (uploadRate.value ?? 0)].slice(-24)
 }
 
 function stopPolling() {
@@ -116,8 +137,10 @@ function restartPolling() {
   uploadRate.value = null
   downloadRate.value = null
   error.value = ''
+  cpuSamples.value = []
+  networkSamples.value = []
   loading.value = false
-  if (!props.enabled || !props.active || !props.sessionId) return
+  if (!props.enabled || !props.active || !props.sessionId || document.hidden) return
   const generation = pollGeneration
   void poll(generation)
 }
@@ -143,142 +166,158 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside class="remote-stats" aria-label="远程主机状态" :title="error || '远程主机状态'">
-    <header class="stats-head" :class="{ error }">
-      <LoaderCircle v-if="loading && !snapshot" class="spin" :size="15" />
-      <Activity v-else :size="15" />
-      <span class="status-dot"></span>
+  <aside class="remote-stats" :class="{ collapsed }" aria-label="远程主机状态">
+    <header class="stats-head">
+      <button type="button" :title="collapsed ? '展开主机状态' : '收起主机状态'" :aria-label="collapsed ? '展开主机状态' : '收起主机状态'" :aria-expanded="!collapsed" @click="emit('toggle')">
+        <ChevronLeft v-if="collapsed" :size="17" />
+        <ChevronsRight v-else :size="17" />
+      </button>
     </header>
-
-    <div class="stat" :title="snapshot ? `${snapshot.cpuCores} 个逻辑 CPU` : error || '正在读取 CPU 核数'">
-      <span>核心</span>
-      <strong class="tone-blue">{{ snapshot?.cpuCores || '--' }}</strong>
-    </div>
-    <div class="stat" :title="`上行速率 ${formatBytes(uploadRate, true)}`">
-      <span>上行</span>
-      <strong class="tone-orange">{{ formatBytes(uploadRate, true) }}</strong>
-    </div>
-    <div class="stat" :title="`下行速率 ${formatBytes(downloadRate, true)}`">
-      <span>下行</span>
-      <strong class="tone-green">{{ formatBytes(downloadRate, true) }}</strong>
-    </div>
-    <div class="stat" :title="`CPU 使用率 ${formatPercent(cpuPercent)}`">
-      <span>CPU</span>
-      <strong class="tone-red">{{ formatPercent(cpuPercent) }}</strong>
-    </div>
-    <div class="stat" :title="memoryTitle()">
-      <span>内存</span>
-      <strong class="tone-pink">{{ snapshot ? formatBytes(Number(snapshot.memoryUsed)) : '--' }}</strong>
-      <small v-if="memoryPercent !== null">{{ formatPercent(memoryPercent) }}</small>
-    </div>
-    <div class="stat" :title="diskTitle()">
-      <span>磁盘</span>
-      <strong class="tone-teal">{{ formatBytes(diskAvailable) }}</strong>
-      <small v-if="diskPercent !== null">已用 {{ formatPercent(diskPercent) }}</small>
+    <div v-show="!collapsed" class="stats-content">
+      <p v-if="error" class="stats-error" role="status" :title="error">读取失败</p>
+      <div class="stat tone-blue" :title="error || `CPU 使用率 ${formatPercent(cpuPercent)} · ${snapshot?.cpuCores || '--'} 核`">
+        <LoaderCircle v-if="loading && !snapshot" class="spin stat-icon" :size="21" />
+        <Cpu v-else class="stat-icon" :size="21" />
+        <span>CPU</span>
+        <strong>{{ formatPercent(cpuPercent) }}</strong>
+        <svg class="sparkline" viewBox="0 0 48 25" aria-hidden="true">
+          <polygon v-if="cpuSamples.length > 1" :points="`0,25 ${cpuLine} ${((cpuSamples.length - 1) / 23) * 48},25`" />
+          <polyline :points="cpuLine" />
+        </svg>
+      </div>
+      <div class="stat tone-purple" :title="memoryTitle()">
+        <MemoryStick class="stat-icon" :size="21" />
+        <span>内存</span>
+        <strong>{{ snapshot ? formatBytes(Number(snapshot.memoryUsed)) : '--' }}</strong>
+        <div class="stat-meter" :aria-label="`内存使用率 ${formatPercent(memoryPercent)}`"><i :style="{ width: `${memoryPercent ?? 0}%` }"></i></div>
+        <small>{{ formatPercent(memoryPercent) }}</small>
+      </div>
+      <div class="stat tone-green" :title="diskTitle()">
+        <HardDrive class="stat-icon" :size="21" />
+        <span>磁盘</span>
+        <strong>{{ formatBytes(diskAvailable) }}</strong>
+        <div class="stat-meter" :aria-label="`磁盘使用率 ${formatPercent(diskPercent)}`"><i :style="{ width: `${diskPercent ?? 0}%` }"></i></div>
+        <small>可用空间</small>
+      </div>
+      <div class="stat tone-green stat-network" :title="error || `上行 ${formatBytes(uploadRate, true)} · 下行 ${formatBytes(downloadRate, true)}`">
+        <Wifi class="stat-icon network-icon" :size="22" />
+        <span>网络</span>
+        <div class="network-rate upload"><ArrowUp :size="12" /><strong>{{ formatBytes(uploadRate) }}</strong></div>
+        <div class="network-rate download"><ArrowDown :size="12" /><strong>{{ formatBytes(downloadRate) }}</strong></div>
+        <svg class="sparkline" viewBox="0 0 48 25" aria-hidden="true">
+          <polygon v-if="networkSamples.length > 1" :points="`0,25 ${networkLine} ${((networkSamples.length - 1) / 23) * 48},25`" />
+          <polyline :points="networkLine" />
+        </svg>
+      </div>
+      <div class="stat stat-uptime" title="远程主机自开机以来的运行时间">
+        <Clock3 class="stat-icon" :size="20" />
+        <span>运行</span>
+        <strong>{{ uptime.days }}</strong>
+        <small>{{ uptime.time }}</small>
+      </div>
     </div>
   </aside>
 </template>
 
 <style scoped>
 .remote-stats {
-  width: 54px;
-  min-width: 54px;
+  width: var(--stats-width);
+  min-width: var(--stats-width);
   height: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: none;
-  background: var(--panel-2);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--chrome-bg);
   border-left: 1px solid var(--border);
-  color: var(--muted);
+  color: var(--muted-strong);
 }
-
-.remote-stats::-webkit-scrollbar {
-  display: none;
-}
-
 .stats-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: 34px;
+  height: 48px;
+  flex: 0 0 48px;
+  display: grid;
+  place-items: center;
+}
+.stats-head button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
   display: grid;
   place-items: center;
   color: var(--muted-strong);
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
 }
-
-.stats-head.error {
-  color: var(--danger);
+.stats-head button:hover {
+  color: var(--accent);
+  border-color: var(--border-strong);
 }
-
-.status-dot {
-  position: absolute;
-  right: 8px;
-  bottom: 6px;
-  width: 5px;
-  height: 5px;
-  background: var(--ok);
-  border: 1px solid var(--panel-2);
-  border-radius: 50%;
+.stats-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
-
-.stats-head.error .status-dot {
-  background: var(--danger);
-}
-
+.stats-content::-webkit-scrollbar { display: none; }
 .stat {
-  min-height: 52px;
+  flex: 1 0 104px;
+  max-height: 148px;
   display: flex;
   align-items: center;
   flex-direction: column;
-  gap: 3px;
-  padding: 5px 4px;
-  border-bottom: 1px solid var(--border);
+  gap: 6px;
+  padding: 12px 4px;
+  font-size: 11px;
 }
-
-.stat > span {
-  height: 13px;
-  font-size: 9.5px;
-  line-height: 13px;
-  white-space: nowrap;
-}
-
+.stat > span { color: var(--muted-strong); }
 .stat strong {
-  width: 44px;
-  height: 25px;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.stat > strong {
+  padding: 0 4px;
   border-radius: 4px;
-  color: #fff;
-  font-family: Menlo, Monaco, monospace;
-  font-size: 8.5px;
-  font-weight: 500;
-  letter-spacing: 0;
-  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 10%, transparent);
 }
-
 .stat small {
-  height: 10px;
-  margin-top: -1px;
-  font-size: 8px;
-  line-height: 10px;
-  white-space: nowrap;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 12px;
 }
-
-.tone-blue { background: #6689df; }
-.tone-orange { background: #e8a04b; }
-.tone-green { background: #51ad73; }
-.tone-red { background: #c95151; }
-.tone-pink { background: #df6b7c; }
-.tone-teal { background: #55aaa5; }
-
-.spin {
-  animation: spin 0.9s linear infinite;
+.tone-blue, .network-icon { color: var(--accent); }
+.tone-purple { color: #9a4aff; }
+.tone-green { color: #13b860; }
+.stat-meter {
+  width: 34px;
+  height: 7px;
+  overflow: hidden;
+  margin-top: 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.stat-meter i { display: block; height: 100%; background: currentColor; border-radius: inherit; }
+.sparkline { width: 48px; height: 25px; flex-shrink: 0; }
+.sparkline polyline { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.sparkline polygon { fill: currentColor; opacity: 0.12; }
+.network-rate { display: flex; align-items: center; gap: 3px; width: 100%; justify-content: center; }
+.network-rate strong { font-size: 10px; }
+.network-rate.upload { color: #e98526; }
+.stat-network { flex-basis: 128px; }
+.stat-uptime { flex-basis: 94px; }
+.stat-uptime > strong { background: transparent; }
+.stats-error { margin: 0; color: var(--danger); text-align: center; font-size: 9px; }
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-height: 720px) {
+  .stat { flex-basis: 84px; gap: 4px; padding-block: 8px; }
+  .stat-network { flex-basis: 110px; }
+  .stat-uptime { flex-basis: 74px; }
 }
 </style>

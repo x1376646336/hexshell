@@ -80,6 +80,18 @@ func TestParseRemoteStatsOutput(t *testing.T) {
 	if _, err := parseRemoteStatsOutput("cpu=1 1\ncores=2\n", 1); err == nil {
 		t.Fatal("incomplete remote stats should be rejected")
 	}
+	for _, tc := range []struct {
+		line string
+		want int64
+	}{
+		{"", -1}, {"uptime=304560\n", 304560}, {"uptime=0\n", 0},
+		{"uptime=invalid\n", -1}, {"uptime=-3\n", -1},
+	} {
+		got, err := parseRemoteStatsOutput(raw+tc.line, 1234)
+		if err != nil || got.UptimeSec != tc.want {
+			t.Fatalf("optional uptime %q: got %+v, err %v", tc.line, got, err)
+		}
+	}
 }
 
 func TestDetectFormat(t *testing.T) {

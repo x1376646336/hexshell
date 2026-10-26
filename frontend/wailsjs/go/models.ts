@@ -615,6 +615,7 @@ export namespace model {
 	    diskTotal: number;
 	    networkRxBytes: number;
 	    networkTxBytes: number;
+	    uptimeSec: number;
 	    sampledAt: number;
 	
 	    static createFrom(source: any = {}) {
@@ -632,6 +633,7 @@ export namespace model {
 	        this.diskTotal = source["diskTotal"];
 	        this.networkRxBytes = source["networkRxBytes"];
 	        this.networkTxBytes = source["networkTxBytes"];
+	        this.uptimeSec = source["uptimeSec"];
 	        this.sampledAt = source["sampledAt"];
 	    }
 	}
@@ -842,6 +844,7 @@ export namespace model {
 	    message: string;
 	    bindIp: string;
 	    bindPort: number;
+	    startedAt: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new TunnelStatus(source);
@@ -856,6 +859,7 @@ export namespace model {
 	        this.message = source["message"];
 	        this.bindIp = source["bindIp"];
 	        this.bindPort = source["bindPort"];
+	        this.startedAt = source["startedAt"];
 	    }
 	}
 

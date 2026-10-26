@@ -177,6 +177,10 @@ function onSearchKeydown(event: KeyboardEvent) {
 function onWindowKeydown(event: KeyboardEvent) {
   if (!props.active || props.pureTerm || !event.metaKey || event.altKey || event.ctrlKey) return
   if (event.key.toLowerCase() !== 'f') return
+  // SFTP dialogs (especially the online editor) own Cmd/Ctrl+F while open.
+  // This listener runs on window capture, so check the DOM before the
+  // terminal search can consume the shortcut underneath the dialog.
+  if (document.querySelector('.sftp .overlay')) return
   event.preventDefault()
   event.stopPropagation()
   void openSearch()
