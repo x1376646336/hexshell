@@ -10,6 +10,8 @@ export function BatchUpdateAssets(arg1:Array<string>,arg2:model.AssetInput):Prom
 
 export function BroadcastWrite(arg1:Array<string>,arg2:string):Promise<void>;
 
+export function CancelTransfer(arg1:string,arg2:string):Promise<void>;
+
 export function ClearHistory(arg1:string):Promise<void>;
 
 export function ClearSyncHistory():Promise<void>;
@@ -93,6 +95,8 @@ export function Settings():Promise<model.Settings>;
 export function SftpAsRoot(arg1:string):Promise<string>;
 
 export function SftpChmod(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function SftpCopyRemote(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<model.SyncRecord>;
 
 export function SftpDelete(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 

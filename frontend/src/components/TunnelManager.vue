@@ -15,6 +15,7 @@ import {
 import { model } from '../../wailsjs/go/models'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 import {
+  Assets,
   DeleteTunnel,
   SaveTunnel,
   StartTunnel,
@@ -24,7 +25,7 @@ import {
 import { errorText } from '../lib/api'
 
 const props = defineProps<{ assets: model.Asset[]; sessionId: string; assetId: string }>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'changed', assetID: string, tunnels: model.Tunnel[]): void }>()
 
 type TunnelKind = 'local' | 'remote' | 'localSocks5' | 'remoteSocks5'
 
@@ -96,7 +97,7 @@ const listenLocalOnly = computed({
 
 /** Live status for one tunnel, if the backend currently knows about it. */
 function statusFor(tunnelID: string): model.TunnelStatus | null {
-  return statuses.value.find((s) => s.tunnelID === tunnelID) ?? null
+  return statuses.value.find((s) => s.tunnelID === tunnelID && s.sessionID === props.sessionId) ?? null
 }
 
 function stateOf(tunnelID: string): string {
@@ -166,8 +167,11 @@ function defaultAssetId(): string {
 async function refreshStatuses() {
   loadingStatuses.value = true
   try {
-    const list = await TunnelStatuses()
+    const assetID = selectedAssetId.value
+    const [list, latestAssets] = await Promise.all([TunnelStatuses(), Assets()])
     statuses.value = Array.isArray(list) ? list : []
+    const latest = latestAssets.find((a) => a.id === assetID)
+    if (latest) updateTunnels(assetID, latest.tunnels ?? [])
   } catch (e) {
     error.value = `读取隧道状态失败：${errorText(e)}`
   } finally {
@@ -175,8 +179,13 @@ async function refreshStatuses() {
   }
 }
 
+function updateTunnels(assetID: string, rules: model.Tunnel[]) {
+  localTunnels.value = { ...localTunnels.value, [assetID]: rules }
+  emit('changed', assetID, rules)
+}
+
 function applyStatus(status: model.TunnelStatus) {
-  const next = statuses.value.filter((s) => s.tunnelID !== status.tunnelID)
+  const next = statuses.value.filter((s) => s.tunnelID !== status.tunnelID || s.sessionID !== status.sessionID)
   next.push(status)
   statuses.value = next
 }
@@ -185,7 +194,7 @@ onMounted(async () => {
   selectedAssetId.value = defaultAssetId()
   runtimeTimer = window.setInterval(() => { now.value = Date.now() }, 1000)
   offTunnelStatus = EventsOn('tunnel:status', (payload: model.TunnelStatus) => {
-    if (!payload || payload.assetID !== selectedAssetId.value) return
+    if (!payload || payload.assetID !== selectedAssetId.value || payload.sessionID !== props.sessionId) return
     applyStatus(payload)
     if (payload.state === 'error' && payload.message) {
       error.value = `${payload.name || payload.tunnelID}：${payload.message}`
@@ -204,6 +213,8 @@ onBeforeUnmount(() => {
   if (runtimeTimer !== null) window.clearInterval(runtimeTimer)
   runtimeTimer = null
 })
+
+watch(() => props.sessionId, () => { void refreshStatuses() })
 
 // Adopt parent updates (for example after the asset list is refreshed), but keep
 // local edits while they are newer than the props.
@@ -255,7 +266,7 @@ function openNew() {
     bindPort: 0,
     targetHost: '',
     targetPort: 0,
-    autoStart: false,
+    autoStart: true,
     disabled: false,
     note: '',
     color: '',
@@ -302,7 +313,9 @@ function validate(t: model.Tunnel): string {
 
 async function saveEditor() {
   const t = editing.value
-  if (!t) return
+  if (!t || saving.value) return
+  const assetID = selectedAssetId.value
+  const sessionID = props.sessionId
   error.value = ''
   notice.value = ''
   const invalid = validate(t)
@@ -315,12 +328,12 @@ async function saveEditor() {
     return
   }
 
-  const wasRunning = Boolean(t.id && props.sessionId && stateOf(t.id) === 'running')
+  const wasRunning = Boolean(t.id && sessionID && stateOf(t.id) === 'running')
   saving.value = true
   try {
     const saved = await SaveTunnel(
       new model.TunnelInput({
-        assetID: selectedAssetId.value,
+        assetID,
         tunnel: new model.Tunnel({
           id: t.id,
           name: t.name,
@@ -336,19 +349,19 @@ async function saveEditor() {
         }),
       }),
     )
-    const current = [...tunnels.value]
+    const current = [...(localTunnels.value[assetID] ?? assets.value.find((a) => a.id === assetID)?.tunnels ?? [])]
     const index = current.findIndex((x) => x.id === saved.id)
     if (index >= 0) current[index] = saved
     else current.push(saved)
-    localTunnels.value = { ...localTunnels.value, [selectedAssetId.value]: current }
-    closeEditor()
-    if (wasRunning && props.sessionId) {
-      await StopTunnel(props.sessionId, saved.id)
-      statuses.value = statuses.value.filter((s) => s.tunnelID !== saved.id)
+    updateTunnels(assetID, current)
+    if (selectedAssetId.value === assetID && editing.value === t) closeEditor()
+    if (wasRunning && sessionID) {
+      await StopTunnel(sessionID, saved.id)
+      statuses.value = statuses.value.filter((s) => s.tunnelID !== saved.id || s.sessionID !== sessionID)
     }
-    if (!saved.disabled && props.sessionId) {
+    if (!saved.disabled && sessionID) {
       try {
-        const status = await StartTunnel(props.sessionId, saved.id)
+        const status = await StartTunnel(sessionID, saved.id)
         applyStatus(status)
         notice.value = `${saved.name || saved.id}：已保存并启用`
       } catch (e) {
@@ -371,18 +384,17 @@ function askDelete(id: string) {
 }
 
 async function doDelete(t: model.Tunnel) {
+  const assetID = selectedAssetId.value
+  const sessionID = props.sessionId
   error.value = ''
   busyTunnelId.value = t.id
   try {
-    if (props.sessionId && stateOf(t.id) === 'running') {
-      await StopTunnel(props.sessionId, t.id)
-      statuses.value = statuses.value.filter((s) => s.tunnelID !== t.id)
+    if (sessionID && stateOf(t.id) === 'running') {
+      await StopTunnel(sessionID, t.id)
+      statuses.value = statuses.value.filter((s) => s.tunnelID !== t.id || s.sessionID !== sessionID)
     }
-    await DeleteTunnel(selectedAssetId.value, t.id)
-    localTunnels.value = {
-      ...localTunnels.value,
-      [selectedAssetId.value]: tunnels.value.filter((x) => x.id !== t.id),
-    }
+    await DeleteTunnel(assetID, t.id)
+    updateTunnels(assetID, (localTunnels.value[assetID] ?? tunnels.value).filter((x) => x.id !== t.id))
     confirmDeleteId.value = ''
     if (editing.value?.id === t.id) closeEditor()
     notice.value = '已删除隧道配置。'
@@ -410,12 +422,13 @@ async function start(t: model.Tunnel) {
 }
 
 async function stop(t: model.Tunnel) {
+  const sessionID = props.sessionId
   error.value = ''
   notice.value = ''
   busyTunnelId.value = t.id
   try {
-    await StopTunnel(props.sessionId, t.id)
-    statuses.value = statuses.value.filter((s) => s.tunnelID !== t.id)
+    await StopTunnel(sessionID, t.id)
+    statuses.value = statuses.value.filter((s) => s.tunnelID !== t.id || s.sessionID !== sessionID)
     notice.value = `${t.name || t.id}：已停止`
   } catch (e) {
     error.value = `停止隧道失败：${errorText(e)}`
@@ -476,7 +489,7 @@ function typeBadgeClass(type: string): string {
           <button class="view-tab" :class="{ active: viewMode === 'new' }" role="tab" :aria-selected="viewMode === 'new'" @click="openNew">新建端口映射</button>
         </div>
         <span class="toolbar-spacer"></span>
-        <button class="btn icon-btn" :disabled="loadingStatuses" title="刷新状态" @click="refreshStatuses"><RefreshCw :size="14" :class="{ spin: loadingStatuses }" /></button>
+        <button class="btn icon-btn" :disabled="loadingStatuses" title="刷新规则和状态" @click="refreshStatuses"><RefreshCw :size="14" :class="{ spin: loadingStatuses }" /></button>
         <button class="btn primary new" :disabled="selectedAssetId === ''" @click="openNew"><Plus :size="15" /> 新建端口映射</button>
       </div>
 
@@ -574,9 +587,13 @@ function typeBadgeClass(type: string): string {
             绑定 IP/端口是远端服务器上的监听地址，请确认该端口未被占用且防火墙放行。
           </small>
 
+          <label class="check">
+            <input v-model="editing.autoStart" type="checkbox" />
+            建立 SSH 连接时自动启动此隧道
+          </label>
           <div class="editor-actions">
             <button class="btn ghost" @click="closeEditor">取消</button>
-            <button class="btn primary save" :disabled="saving" @click="saveEditor">{{ saving ? '保存中…' : '创建并启用' }}</button>
+            <button class="btn primary save" :disabled="saving" @click="saveEditor">{{ saving ? '保存中…' : editing.id ? '保存并启用' : '创建并启用' }}</button>
           </div>
         </section>
       </div>

@@ -153,6 +153,9 @@ func (s *Store) getAssetLocked(id string) (model.Asset, error) {
 func (s *Store) UpsertAsset(asset model.Asset) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := validateTunnelBindings(asset.Tunnels); err != nil {
+		return err
+	}
 	return s.upsertAssetLocked(asset)
 }
 
@@ -182,6 +185,9 @@ func (s *Store) UpsertAssetsBatch(assets []model.Asset) error {
 		return err
 	}
 	for _, asset := range assets {
+		if err := validateTunnelBindings(asset.Tunnels); err != nil {
+			return err
+		}
 		replaced := false
 		for i, a := range doc.Assets {
 			if a.ID == asset.ID {
@@ -227,6 +233,35 @@ func (s *Store) TouchAsset(id string) error {
 	return s.upsertAssetLocked(asset)
 }
 
+// A local TCP forward and a local SOCKS proxy share the same listener namespace.
+// Remote listeners live on the server, separately from local listeners.
+func tunnelBindingConflicts(a, b model.Tunnel) bool {
+	remote := func(t model.Tunnel) bool { return t.Type == model.TunnelRemote || t.Type == model.TunnelRemoteSOCKS5 }
+	ip := func(value string) string {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return "127.0.0.1"
+		}
+		return strings.ToLower(value)
+	}
+	if a.BindPort != b.BindPort || remote(a) != remote(b) {
+		return false
+	}
+	x, y := ip(a.BindIP), ip(b.BindIP)
+	return x == y || x == "0.0.0.0" || y == "0.0.0.0" || x == "::" || y == "::"
+}
+
+func validateTunnelBindings(tunnels []model.Tunnel) error {
+	for i, t := range tunnels {
+		for _, existing := range tunnels[:i] {
+			if t.ID != "" && t.ID == existing.ID || tunnelBindingConflicts(t, existing) {
+				return fmt.Errorf("端口 %d 已有转发规则，请编辑已有规则，不要重复创建", t.BindPort)
+			}
+		}
+	}
+	return nil
+}
+
 // UpsertTunnel adds or replaces one tunnel rule on an asset.
 func (s *Store) UpsertTunnel(assetID string, tunnel model.Tunnel) (model.Tunnel, error) {
 	s.mu.Lock()
@@ -234,6 +269,11 @@ func (s *Store) UpsertTunnel(assetID string, tunnel model.Tunnel) (model.Tunnel,
 	asset, err := s.getAssetLocked(assetID)
 	if err != nil {
 		return model.Tunnel{}, err
+	}
+	for _, existing := range asset.Tunnels {
+		if (tunnel.ID == "" || existing.ID != tunnel.ID) && tunnelBindingConflicts(existing, tunnel) {
+			return model.Tunnel{}, fmt.Errorf("端口 %d 已有转发规则，请编辑已有规则，不要重复创建", tunnel.BindPort)
+		}
 	}
 	if tunnel.ID == "" {
 		id, err := newID()

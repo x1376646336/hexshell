@@ -4,6 +4,8 @@ import (
 	"embed"
 	"os"
 
+	"hexshell/internal/desktop"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/menu/keys"
@@ -94,15 +96,9 @@ func main() {
 				app.handleExternalURL(rawURL, "URL 协议")
 			},
 		},
-		DragAndDrop: &options.DragAndDrop{
-			// WKWebView never exposes local file paths to JavaScript, so dropping
-			// files onto the window has to be handled natively by Wails; the
-			// frontend receives real paths through runtime.OnFileDrop.
-			EnableFileDrop:     true,
-			DisableWebViewDrop: true,
-		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
+		DragAndDrop: desktop.DragAndDrop(),
+		OnStartup:   app.startup,
+		OnShutdown:  app.shutdown,
 		Bind: []interface{}{
 			app,
 		},

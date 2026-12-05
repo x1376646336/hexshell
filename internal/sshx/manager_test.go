@@ -480,6 +480,20 @@ func TestCleanBootstrapOutputPreservesBannerAndFinalPrompt(t *testing.T) {
 	}
 }
 
+func TestCleanBootstrapOutputRemovesEchoedBootstrapCommand(t *testing.T) {
+	input := []byte("Last login: today\r\n" +
+		"printf '\\033]777;hexshell-bootstrap\\007'; export COLORTERM=truecolor\r\n" +
+		bootstrapMarker + "\x1b]7;file://host/root\x07root@host:~# ")
+	got, complete := cleanBootstrapOutput(input)
+	if !complete {
+		t.Fatal("bootstrap marker was not detected")
+	}
+	want := "Last login: today\r\n\x1b]7;file://host/root\x07root@host:~# "
+	if string(got) != want {
+		t.Fatalf("cleaned output = %q, want %q", got, want)
+	}
+}
+
 func TestCleanBootstrapOutputWaitsForCompleteMarker(t *testing.T) {
 	if got, complete := cleanBootstrapOutput([]byte("banner\r\nprompt # \x1b]777;hexshell")); complete || got != nil {
 		t.Fatalf("partial marker should remain buffered, got %q complete=%v", got, complete)

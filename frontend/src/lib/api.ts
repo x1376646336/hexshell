@@ -13,6 +13,8 @@ export interface SessionDataEvent {
 }
 
 export interface SessionClosedEvent {
+  reconnect?: boolean
+  tunnelIDs?: string[]
   sessionID: string
   reason: string
 }
@@ -65,6 +67,7 @@ export interface TransferProgressEvent {
 }
 
 export interface TunnelStatusEvent {
+  sessionID: string
   tunnelID: string
   assetID: string
   name: string

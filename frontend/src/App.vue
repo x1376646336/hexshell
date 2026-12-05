@@ -10,6 +10,7 @@ import {
   Download,
   Eraser,
   FileUp,
+  Folder,
   FolderPlus,
   History,
   KeyRound,
@@ -24,6 +25,7 @@ import {
   Search,
   Settings as SettingsIcon,
   SlidersHorizontal,
+  Star,
   Trash2,
   Upload,
   Waypoints,
@@ -60,6 +62,7 @@ import {
   SftpUploadMany,
   SaveSettings,
   SetNativeShortcutsEnabled,
+  StartTunnel,
   StartRecording,
   StopRecording,
   SudoActive,
@@ -256,8 +259,14 @@ const filteredAssets = computed(() => {
   const needle = search.value.trim().toLowerCase()
   if (!needle) return assets.value
   return assets.value.filter((a) =>
-    `${a.name} ${a.user} ${a.host} ${a.note}`.toLowerCase().includes(needle),
+    `${a.name} ${a.user} ${a.host} ${a.note} ${a.category} ${envLabel(a.environment)}`.toLowerCase().includes(needle),
   )
+})
+const quickAssets = computed(() => {
+  const source = filteredAssets.value
+  return [...source]
+    .sort((a, b) => (b.lastUsedAt || b.updatedAt || '').localeCompare(a.lastUsedAt || a.updatedAt || ''))
+    .slice(0, 4)
 })
 const batchSelectedAssets = computed(() => {
   const selected = new Set(batchIds.value)
@@ -297,6 +306,21 @@ const assetGroups = computed(() => {
     .filter((group) => group.assets.length > 0)
   return [...custom, ...automatic]
 })
+watch(
+  assetGroups,
+  (groups) => {
+    const next = { ...collapsedGroups.value }
+    let changed = false
+    for (const group of groups) {
+      if (!(group.key in next)) {
+        next[group.key] = true
+        changed = true
+      }
+    }
+    if (changed) collapsedGroups.value = next
+  },
+  { immediate: true },
+)
 function toggleAllAssetGroups() {
   connectionsCollapsed.value = !connectionsCollapsed.value
 }
@@ -327,7 +351,7 @@ async function createCategory() {
     categoryName.value = ''
     categoryOpen.value = false
     connectionsCollapsed.value = false
-    collapsedGroups.value = { ...collapsedGroups.value, [`category:${name}`]: false }
+    collapsedGroups.value = { ...collapsedGroups.value, [`category:${name}`]: true }
   } catch (e) {
     settings.value.categories = settings.value.categories.filter((item) => item !== name)
     categoryError.value = errorText(e)
@@ -407,7 +431,7 @@ async function connectExternalLaunch() {
       rows: 30,
     }))
     if (!tabs.value.includes(pendingTab)) {
-      void CloseSession(session.id).catch(() => {})
+      void closeUserSession(session.id).catch(() => {})
       return
     }
     pendingTab.id = session.id
@@ -907,7 +931,7 @@ async function openAsset(asset: model.Asset, layout: Layout = 'single', forceNew
     // The user may have closed the connecting tab while the SSH handshake was
     // still in flight. Do not leave a session running without a visible tab.
     if (!tabs.value.includes(pendingTab)) {
-      void CloseSession(session.id).catch(() => {})
+      void closeUserSession(session.id).catch(() => {})
       return null
     }
     pendingTab.id = session.id
@@ -934,9 +958,114 @@ async function openAsset(asset: model.Asset, layout: Layout = 'single', forceNew
   }
 }
 
+// Keep recovery scoped to one pane. Closing it invalidates even an in-flight dial.
+type ReconnectJob = { timer?: number; attempt: number; tunnelIDs: string[] }
+const reconnectJobs = new Map<string, ReconnectJob>()
+const reconnectingPanes = ref<Record<string, boolean>>({})
+const suppressedReconnects = new Set<string>()
+const interruptedTunnels = new Map<string, string[]>()
+
+function cancelAutomaticReconnect(id: string) {
+  const job = reconnectJobs.get(id)
+  if (job?.timer !== undefined) window.clearTimeout(job.timer)
+  reconnectJobs.delete(id)
+  delete reconnectingPanes.value[id]
+}
+
+function closeUserSession(id: string) {
+  suppressedReconnects.add(id)
+  cancelAutomaticReconnect(id)
+  interruptedTunnels.delete(id)
+  return CloseSession(id)
+}
+
+function stopAutomaticReconnect(id: string) {
+  suppressedReconnects.add(id)
+  cancelAutomaticReconnect(id)
+  closedPanes.value = { ...closedPanes.value, [id]: '已停止自动重连，可手动重新连接' }
+}
+
+async function restoreInterruptedTunnels(sessionID: string, tunnelIDs: string[]) {
+  for (const id of new Set(tunnelIDs)) {
+    try {
+      await StartTunnel(sessionID, id)
+    } catch (e) {
+      toast('error', `SSH 已重连，但隧道恢复失败：${errorText(e)}`)
+    }
+  }
+}
+
+function handleSessionClosed(event: SessionClosedEvent) {
+  closedPanes.value = { ...closedPanes.value, [event.sessionID]: event.reason }
+  const restoreIDs = [...new Set([
+    ...(event.reconnect ? interruptedTunnels.get(event.sessionID) ?? [] : []),
+    ...event.tunnelIDs ?? [],
+  ])]
+  interruptedTunnels.set(event.sessionID, restoreIDs)
+  if (!event.reconnect || suppressedReconnects.has(event.sessionID)) return
+  const tab = tabs.value.find((item) => item.panes.includes(event.sessionID))
+  if (!tab || tab.external || reconnectJobs.has(event.sessionID)) return
+  const id = event.sessionID
+  const job: ReconnectJob = { attempt: 0, tunnelIDs: restoreIDs }
+  reconnectJobs.set(id, job)
+  reconnectingPanes.value[id] = true
+  const valid = () => reconnectJobs.get(id) === job && tabs.value.includes(tab) && tab.panes.includes(id)
+  const schedule = () => {
+    if (!valid()) { cancelAutomaticReconnect(id); return }
+    const delay = Math.min(1000 * 2 ** Math.min(job.attempt, 5), 30000)
+    closedPanes.value[id] = `${event.reason}；${delay / 1000} 秒后自动重连（第 ${job.attempt + 1} 次）`
+    job.timer = window.setTimeout(() => { void attempt() }, delay)
+  }
+  const attempt = async () => {
+    if (!valid()) return
+    job.attempt++
+    closedPanes.value[id] = `正在自动重连（第 ${job.attempt} 次）…`
+    try {
+      const session = await OpenSession(new model.OpenOptions({ assetID: tab.assetId, cols: 100, rows: 30, skipAutoStartTunnels: true }))
+      if (!valid()) { void closeUserSession(session.id).catch(() => {}); return }
+      if (closedPanes.value[session.id]) {
+        void closeUserSession(session.id).catch(() => {})
+        throw new Error('新连接在就绪前已断开')
+      }
+      interruptedTunnels.set(session.id, job.tunnelIDs)
+      const index = tab.panes.indexOf(id)
+      tab.panes.splice(index, 1, session.id)
+      if (tab.id === id) {
+        const wasActive = activeTabId.value === id
+        tab.id = session.id
+        if (wasActive) activeTabId.value = session.id
+      }
+      if (focusedPane.value === id) focusedPane.value = session.id
+      paneRefs.delete(id)
+      broadcastTargets.value = broadcastTargets.value.filter((target) => target !== id)
+      delete closedPanes.value[id]
+      interruptedTunnels.delete(id)
+      cancelAutomaticReconnect(id)
+      await restoreInterruptedTunnels(session.id, job.tunnelIDs)
+      if (!closedPanes.value[session.id]) interruptedTunnels.delete(session.id)
+    } catch (e) {
+      if (!valid()) return
+      const message = errorText(e)
+      // Authentication and host-key decisions require the user's intervention.
+      if (/认证|密码|私钥|指纹|主机密钥|取消|资产不存在|authentication|host key|permission denied/i.test(message)) {
+        cancelAutomaticReconnect(id)
+        closedPanes.value[id] = `自动重连已暂停：${message}；请检查后手动重连`
+        return
+      }
+      schedule()
+    }
+  }
+  schedule()
+}
+
+function updateAssetTunnels(assetID: string, rules: model.Tunnel[]) {
+  assets.value = assets.value.map((asset) => asset.id === assetID
+    ? new model.Asset({ ...asset, tunnels: rules }) : asset)
+}
+
 function closeTab(tab: Tab) {
   for (const id of tab.panes) {
-    if (!openingPanes.value[id]) void CloseSession(id).catch(() => {})
+    if (!openingPanes.value[id]) void closeUserSession(id).catch(() => {})
   }
   for (const id of tab.panes) {
     paneRefs.delete(id)
@@ -971,7 +1100,7 @@ function confirmCloseTabAction() {
 }
 
 function closePane(tab: Tab, sessionId: string) {
-  if (!openingPanes.value[sessionId]) void CloseSession(sessionId).catch(() => {})
+  if (!openingPanes.value[sessionId]) void closeUserSession(sessionId).catch(() => {})
   tab.panes = tab.panes.filter((p) => p !== sessionId)
   delete openingPanes.value[sessionId]
   openingPanes.value = { ...openingPanes.value }
@@ -1006,12 +1135,13 @@ function contextCanReconnect(menu: TabContextMenu): boolean {
 }
 
 function disconnectTab(tab: Tab) {
+  for (const id of tab.panes) if (reconnectJobs.has(id)) stopAutomaticReconnect(id)
   const livePanes = tab.panes.filter((pane) => !openingPanes.value[pane] && !closedPanes.value[pane])
   if (!livePanes.length) return
   const nextClosed = { ...closedPanes.value }
   for (const id of livePanes) {
     nextClosed[id] = '已主动断开连接'
-    void CloseSession(id).catch((e) => toast('error', errorText(e)))
+    void closeUserSession(id).catch((e) => toast('error', errorText(e)))
   }
   closedPanes.value = nextClosed
   broadcastTargets.value = broadcastTargets.value.filter((id) => !livePanes.includes(id))
@@ -1020,10 +1150,11 @@ function disconnectTab(tab: Tab) {
 }
 
 function disconnectPane(tab: Tab, paneId: string) {
+  if (reconnectJobs.has(paneId)) stopAutomaticReconnect(paneId)
   if (!paneIsLive(tab, paneId)) return
   closedPanes.value = { ...closedPanes.value, [paneId]: '已主动断开连接' }
   broadcastTargets.value = broadcastTargets.value.filter((id) => id !== paneId)
-  void CloseSession(paneId).catch((e) => toast('error', errorText(e)))
+  void closeUserSession(paneId).catch((e) => toast('error', errorText(e)))
   toast('info', `已断开「${tab.title}」当前窗格`)
 }
 
@@ -1031,7 +1162,7 @@ function closeOtherPanes(tab: Tab, paneId: string) {
   if (!tab.panes.includes(paneId) || tab.panes.length <= 1) return
   for (const id of tab.panes) {
     if (id === paneId) continue
-    if (!openingPanes.value[id]) void CloseSession(id).catch(() => {})
+    if (!openingPanes.value[id]) void closeUserSession(id).catch(() => {})
     paneRefs.delete(id)
     delete openingPanes.value[id]
     delete closedPanes.value[id]
@@ -1048,8 +1179,12 @@ async function reconnectPane(tab: Tab, paneId: string) {
   const index = tab.panes.indexOf(paneId)
   if (!asset || index < 0 || openingPanes.value[paneId]) return
 
+  const recovering = interruptedTunnels.has(paneId)
+  const restoreIDs = interruptedTunnels.get(paneId) ?? []
+  cancelAutomaticReconnect(paneId)
+  suppressedReconnects.add(paneId)
   const pendingId = `reconnecting-pane-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  if (!closedPanes.value[paneId]) void CloseSession(paneId).catch(() => {})
+  if (!closedPanes.value[paneId]) void closeUserSession(paneId).catch(() => {})
   broadcastTargets.value = broadcastTargets.value.filter((id) => id !== paneId)
   paneRefs.delete(paneId)
   tab.panes.splice(index, 1, pendingId)
@@ -1059,10 +1194,10 @@ async function reconnectPane(tab: Tab, paneId: string) {
   try {
     await nextTick()
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
-    const session = await OpenSession(new model.OpenOptions({ assetID: asset.id, cols: 100, rows: 24 }))
+    const session = await OpenSession(new model.OpenOptions({ assetID: asset.id, cols: 100, rows: 24, skipAutoStartTunnels: recovering }))
     const pendingIndex = tab.panes.indexOf(pendingId)
     if (!tabs.value.includes(tab) || pendingIndex < 0) {
-      void CloseSession(session.id).catch(() => {})
+      void closeUserSession(session.id).catch(() => {})
       return
     }
     tab.panes.splice(pendingIndex, 1, session.id)
@@ -1076,6 +1211,8 @@ async function reconnectPane(tab: Tab, paneId: string) {
       if (wasActive) activeTabId.value = session.id
     }
     focusedPane.value = session.id
+    interruptedTunnels.delete(paneId)
+    await restoreInterruptedTunnels(session.id, restoreIDs)
   } catch (e) {
     const pendingIndex = tab.panes.indexOf(pendingId)
     if (pendingIndex >= 0) tab.panes.splice(pendingIndex, 1, paneId)
@@ -1141,7 +1278,7 @@ async function split(layout: Layout, targetTab?: Tab) {
     const session = await OpenSession(new model.OpenOptions({ assetID: asset.id, cols: 100, rows: 24 }))
     const index = tab.panes.indexOf(pendingId)
     if (!tabs.value.includes(tab) || index < 0) {
-      void CloseSession(session.id).catch(() => {})
+      void closeUserSession(session.id).catch(() => {})
       return
     }
     tab.panes.splice(index, 1, session.id)
@@ -1161,6 +1298,9 @@ async function split(layout: Layout, targetTab?: Tab) {
 }
 
 async function reconnectTab(tab: Tab) {
+  if (tab.connecting) return
+  const recovering = tab.panes.some((id) => interruptedTunnels.has(id))
+  const restoreIDs = tab.panes.flatMap((id) => interruptedTunnels.get(id) ?? [])
   const asset = assets.value.find((a) => a.id === tab.assetId)
   if (!asset) {
     toast('error', '该连接已不存在，请重新创建')
@@ -1168,14 +1308,18 @@ async function reconnectTab(tab: Tab) {
   }
   for (const id of tab.panes) {
     delete closedPanes.value[id]
-    void CloseSession(id).catch(() => {})
+    void closeUserSession(id).catch(() => {})
   }
   tab.connecting = true
   tab.connectError = ''
   activeTabId.value = tab.id
   focusedPane.value = ''
   try {
-    const session = await OpenSession(new model.OpenOptions({ assetID: asset.id, cols: 100, rows: 30 }))
+    const session = await OpenSession(new model.OpenOptions({ assetID: asset.id, cols: 100, rows: 30, skipAutoStartTunnels: recovering }))
+    if (!tabs.value.includes(tab)) {
+      void closeUserSession(session.id).catch(() => {})
+      return
+    }
     tab.panes = [session.id]
     tab.layout = 'single'
     tab.connecting = false
@@ -1183,6 +1327,7 @@ async function reconnectTab(tab: Tab) {
     tab.id = session.id
     activeTabId.value = session.id
     focusedPane.value = session.id
+    await restoreInterruptedTunnels(session.id, restoreIDs)
   } catch (e) {
     tab.connecting = false
     tab.connectError = errorText(e)
@@ -1558,12 +1703,25 @@ function toggleVisibleBatchAssets() {
   batchIds.value = Array.from(new Set([...batchIds.value, ...visibleBatchIds.value]))
 }
 
-function handleAssetAction(asset: model.Asset) {
+function handleAssetAction(asset: model.Asset, newSession = false) {
   if (batchMode.value) {
     toggleBatchAsset(asset.id)
     return
   }
-  void openAsset(asset)
+  if (newSession) {
+    void openAsset(asset, 'single', true)
+    return
+  }
+  // A double-click delivers two clicks first. Neither click may create a
+  // session, otherwise fast connections can produce two tabs per double-click.
+  selectedAsset.value = asset.id
+  const existing = tabs.value.find((tab) => tab.assetId === asset.id)
+  if (existing) activateTab(existing)
+}
+
+function handleAssetDoubleClick(asset: model.Asset) {
+  // Batch selection is handled by clicks only, never by an extra dblclick.
+  if (!batchMode.value) handleAssetAction(asset, true)
 }
 
 function openBatchEdit() {
@@ -1637,6 +1795,7 @@ function toggleRecordingEvent(event: RecordingEvent) {
 }
 
 onBeforeUnmount(() => {
+  for (const id of reconnectJobs.keys()) cancelAutomaticReconnect(id)
   systemThemeQuery.removeEventListener('change', handleSystemThemeChange)
   document.removeEventListener('pointerdown', closeQuickMenuOnPointer, true)
   document.removeEventListener('keydown', closeQuickMenuOnKey)
@@ -1692,9 +1851,7 @@ onMounted(async () => {
     { immediate: true },
   ))
 
-  eventOffs.push(EventsOn('session:closed', (event: SessionClosedEvent) => {
-    closedPanes.value = { ...closedPanes.value, [event.sessionID]: event.reason }
-  }))
+  eventOffs.push(EventsOn('session:closed', handleSessionClosed))
   eventOffs.push(EventsOn('session:hostkey', (event: HostKeyEvent) => {
     if (event.status === 'mismatch') toast('error', event.message)
     else if (event.status === 'added') toast('info', `首次连接，已记录主机指纹 ${event.fingerprint}`)
@@ -2000,25 +2157,24 @@ async function verifyDropRouting(panelDir: string) {
         </div>
       </div>
 
-      <div class="side-actions">
-        <button class="btn primary create-connection" @click="startCreate"><Plus :size="16" />新建连接</button>
-        <div class="side-row">
-          <button class="btn ghost" title="新建分类" @click="categoryOpen = true"><FolderPlus :size="13" />新分类</button>
-          <button class="btn ghost" title="导入连接" @click="importOpen = true"><Upload :size="13" />导入</button>
-          <button class="btn ghost" title="导出连接" @click="exportAssets"><Download :size="13" />导出</button>
-          <button
-            class="btn ghost"
-            :class="{ on: batchMode }"
-            :title="batchMode ? '退出批量管理' : '批量管理连接'"
-            @click="toggleBatchMode"
-          ><SlidersHorizontal :size="13" />{{ batchMode ? '退出' : '批量' }}</button>
-        </div>
-      </div>
-
       <div class="search-wrap">
         <Search :size="14" />
         <input ref="connectionSearchInput" v-model="search" class="search" aria-label="搜索连接" placeholder="搜索连接/主机/IP" />
-        <SlidersHorizontal :size="13" class="search-filter" />
+        <kbd class="search-shortcut">⌘ K</kbd>
+      </div>
+
+      <div class="side-actions" aria-label="连接操作">
+        <button class="side-icon-btn" title="新建连接" aria-label="新建连接" @click="startCreate"><Plus :size="18" /></button>
+        <button class="side-icon-btn" title="新建分类" aria-label="新建分类" @click="categoryOpen = true"><FolderPlus :size="17" /></button>
+        <button class="side-icon-btn" title="导入连接" aria-label="导入连接" @click="importOpen = true"><Upload :size="17" /></button>
+        <button class="side-icon-btn" title="导出连接" aria-label="导出连接" @click="exportAssets"><Download :size="17" /></button>
+        <button
+          class="side-icon-btn"
+          :class="{ on: batchMode }"
+          :title="batchMode ? '退出批量管理' : '批量管理连接'"
+          :aria-label="batchMode ? '退出批量管理' : '批量管理连接'"
+          @click="toggleBatchMode"
+        ><SlidersHorizontal :size="16" /></button>
       </div>
 
       <section v-if="batchMode" class="batch-selection" aria-label="批量管理">
@@ -2039,9 +2195,42 @@ async function verifyDropRouting(panelDir: string) {
       </section>
 
       <div class="list">
-        <button class="connections-heading" type="button" @click="toggleAllAssetGroups">
+        <section class="sidebar-section quick-section">
+          <button class="connections-heading" type="button" @click="toggleAllAssetGroups">
+            <ChevronRight v-if="connectionsCollapsed" :size="13" />
+            <ChevronDown v-else :size="13" />
+            <Star class="section-icon quick-icon" :size="16" />
+            <span>快速连接</span>
+            <span class="group-count">{{ quickAssets.length }}</span>
+          </button>
+          <div v-if="!connectionsCollapsed" class="group-assets quick-assets">
+            <div
+              v-for="asset in quickAssets"
+              :key="`quick-${asset.id}`"
+              class="asset compact-asset"
+              :class="{ selected: !batchMode && asset.id === selectedAsset, opening: !batchMode && asset.id === openingAssetId }"
+              :aria-busy="asset.id === openingAssetId"
+              :role="batchMode ? undefined : 'button'"
+              :tabindex="batchMode ? -1 : 0"
+              @click="handleAssetAction(asset)"
+              @dblclick="handleAssetDoubleClick(asset)"
+              @keydown.enter.prevent="!$event.repeat && handleAssetAction(asset, true)"
+              @keydown.space.prevent="!$event.repeat && handleAssetAction(asset, true)"
+              :title="batchMode ? undefined : '单击选中，双击新建会话'"
+            >
+              <ChevronRight class="asset-chevron" :size="13" />
+              <span class="asset-terminal-icon">〉_</span>
+              <div class="asset-main"><div class="asset-name">{{ asset.name }}</div><div class="asset-sub">{{ asset.host }}:{{ asset.port }}</div></div>
+              <span class="asset-user">{{ asset.user || '—' }}</span>
+              <span class="dot" :style="{ background: asset.color || ENV_COLORS[asset.environment] || '#667085' }"></span>
+            </div>
+          </div>
+        </section>
+
+        <button class="connections-heading main-connections-heading" type="button" @click="toggleAllAssetGroups">
           <ChevronRight v-if="connectionsCollapsed" :size="13" />
           <ChevronDown v-else :size="13" />
+          <Folder class="section-icon folder-icon" :size="16" />
           <span>我的连接</span>
           <span class="group-count">{{ filteredAssets.length }}</span>
         </button>
@@ -2050,6 +2239,7 @@ async function verifyDropRouting(panelDir: string) {
             <button class="group-heading" type="button" @click="toggleAssetGroup(group.key)">
               <ChevronRight v-if="collapsedGroups[group.key]" :size="13" />
               <ChevronDown v-else :size="13" />
+              <Folder :size="15" :class="['group-folder', group.custom ? 'custom' : `env-${group.assets[0]?.environment || 'none'}`]" />
               <span>{{ group.title }}</span>
               <span class="group-count">{{ group.assets.length }}</span>
             </button>
@@ -2067,8 +2257,10 @@ async function verifyDropRouting(panelDir: string) {
                 :role="batchMode ? undefined : 'button'"
                 :tabindex="batchMode ? -1 : 0"
                 @click="handleAssetAction(asset)"
-                @keydown.enter="handleAssetAction(asset)"
-                @keydown.space.prevent="handleAssetAction(asset)"
+                @dblclick="handleAssetDoubleClick(asset)"
+                @keydown.enter.prevent="!$event.repeat && handleAssetAction(asset, true)"
+                @keydown.space.prevent="!$event.repeat && handleAssetAction(asset, true)"
+                :title="batchMode ? undefined : '单击选中，双击新建会话'"
               >
                 <input
                   v-if="batchMode"
@@ -2078,16 +2270,17 @@ async function verifyDropRouting(panelDir: string) {
                   :aria-label="`选择 ${asset.name}`"
                   @click.stop="toggleBatchAsset(asset.id)"
                 />
-                <span v-else class="dot" :style="{ background: asset.color || ENV_COLORS[asset.environment] || '#667085' }"></span>
+                <span v-else class="asset-terminal-icon">〉_</span>
                 <div class="asset-main">
                   <div class="asset-name">{{ asset.name }}</div>
                   <div class="asset-sub">
                     <span v-if="asset.id === openingAssetId" class="asset-status">连接中…</span>
-                    <template v-else>{{ asset.user }}　{{ asset.host }}:{{ asset.port }}</template>
+                    <template v-else>{{ asset.host }}:{{ asset.port }}</template>
                   </div>
                 </div>
-                <span class="badge" :class="`env-${asset.environment || 'none'}`">{{ envLabel(asset.environment) }}</span>
-                <div v-if="!batchMode" class="asset-side">
+                <span class="asset-user">{{ asset.user || '—' }}</span>
+                <span class="dot" :style="{ background: asset.color || ENV_COLORS[asset.environment] || '#667085' }"></span>
+                <div v-if="!batchMode" class="asset-side" @dblclick.stop @keydown.stop>
                   <button class="mini icon-only" title="编辑" @click.stop="startEdit(asset)"><Pencil :size="12" /></button>
                   <button class="mini icon-only" title="复制" @click.stop="duplicate(asset)"><Copy :size="12" /></button>
                   <button
@@ -2297,7 +2490,8 @@ async function verifyDropRouting(panelDir: string) {
                   <div :id="`session-ended-title-${pane}`" class="overlay-title">会话已结束</div>
                   <div class="overlay-reason">{{ closedPanes[pane] }}</div>
                   <div class="overlay-actions">
-                    <button v-if="!tab.external" type="button" class="btn primary" @click="reconnectTab(tab)">重新连接</button>
+                    <button v-if="!tab.external" type="button" class="btn primary" @click="reconnectPane(tab, pane)">重新连接</button>
+                    <button v-if="reconnectingPanes[pane]" type="button" class="btn ghost" @click="stopAutomaticReconnect(pane)">停止重连</button>
                     <button type="button" class="btn ghost" @click="closePane(tab, pane)">关闭窗格</button>
                   </div>
                 </div>
@@ -2590,6 +2784,7 @@ async function verifyDropRouting(panelDir: string) {
       :session-id="focusedPane"
       :asset-id="activeTab?.assetId ?? ''"
       @close="tunnelOpen = false"
+      @changed="updateAssetTunnels"
     />
     <DeployJarDialog
       v-if="deployTarget"
@@ -2691,9 +2886,34 @@ async function verifyDropRouting(panelDir: string) {
 
 <style scoped>
 .side-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+}
+.side-icon-btn {
+  width: 100%;
+  height: 36px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  color: var(--muted-strong);
+  background: color-mix(in srgb, var(--panel-2) 78%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s, border-color 0.12s, transform 0.12s;
+}
+.side-icon-btn:hover,
+.side-icon-btn:focus-visible {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+.side-icon-btn:active { transform: translateY(1px); }
+.side-icon-btn.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 .side-actions .btn {
   display: inline-flex;
@@ -2735,6 +2955,17 @@ async function verifyDropRouting(panelDir: string) {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   color: var(--muted);
+}
+.search-shortcut {
+  flex: 0 0 auto;
+  min-width: 38px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--panel-2);
+  font: 11px/1 var(--ui-font);
+  text-align: center;
 }
 .batch-selection {
   flex: 0 0 auto;
@@ -3401,7 +3632,9 @@ async function verifyDropRouting(panelDir: string) {
   flex: 0 0 5px;
   cursor: col-resize;
   background: transparent;
-  border-left: 1px solid var(--border);
+  /* The focused terminal/panel boundary already provides the visual divider.
+     A second rule here appeared as an extra vertical line beside the arrow. */
+  border-left: 0;
   transition: background 0.12s;
   z-index: 5;
 }

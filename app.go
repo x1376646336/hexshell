@@ -1176,10 +1176,14 @@ func (a *App) OpenSession(opts model.OpenOptions) (model.SessionInfo, error) {
 		}()
 	}
 	// Start tunnels marked for automatic startup.
-	if len(asset.Tunnels) > 0 {
+	if !opts.SkipAutoStartTunnels && len(asset.Tunnels) > 0 {
 		go func() {
 			time.Sleep(1200 * time.Millisecond)
-			for _, st := range a.ssh.AutoStartTunnels(info.ID, asset.Tunnels) {
+			latest, err := a.store.GetAsset(asset.ID)
+			if err != nil {
+				return
+			}
+			for _, st := range a.ssh.AutoStartTunnels(info.ID, latest.Tunnels) {
 				if st.State == "error" {
 					runtime.EventsEmit(a.ctx, "tunnel:status", st)
 				}
@@ -1495,6 +1499,25 @@ func (a *App) SftpDownload(sessionID, remotePath, localDir string) (model.SyncRe
 	rec, err := a.ssh.SFTPDownload(sessionID, remotePath, localDir)
 	a.recordSync(rec)
 	return rec, err
+}
+
+// SftpCopyRemote copies a remote file or directory from one open SSH session
+// to another through the local SFTP bridge.
+func (a *App) SftpCopyRemote(sourceSessionID, destinationSessionID, sourcePath, destinationDir string, overwrite bool) (model.SyncRecord, error) {
+	if err := a.ready(); err != nil {
+		return model.SyncRecord{}, err
+	}
+	rec, err := a.ssh.SFTPCopy(sourceSessionID, destinationSessionID, sourcePath, destinationDir, overwrite)
+	a.recordSync(rec)
+	return rec, err
+}
+
+// CancelTransfer requests cancellation of an active SFTP upload or download.
+func (a *App) CancelTransfer(sessionID, transferID string) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	return a.ssh.CancelTransfer(sessionID, transferID)
 }
 
 // SftpUpload copies a local file or directory to a remote directory.

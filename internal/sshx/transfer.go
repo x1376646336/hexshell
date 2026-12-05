@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,20 @@ type transferProgress struct {
 	lastEmit time.Time
 	meta     model.TransferProgress
 	emit     func(model.TransferProgress)
+	ctx      context.Context
+}
+
+var errTransferCanceled = errors.New("传输已取消")
+
+func (p *transferProgress) canceled() bool {
+	return p != nil && p.ctx != nil && p.ctx.Err() != nil
+}
+
+func (p *transferProgress) checkCanceled() error {
+	if p.canceled() {
+		return errTransferCanceled
+	}
+	return nil
 }
 
 // add 累计完成字节；距上次上报超过 300ms 或已到总量时发一次进度。
@@ -79,6 +94,9 @@ func (p *transferProgress) verb() string {
 	if p != nil && p.meta.Direction == "upload" {
 		return "上传"
 	}
+	if p != nil && p.meta.Direction == "copy" {
+		return "复制"
+	}
 	return "下载"
 }
 
@@ -89,8 +107,30 @@ type progressWriter struct {
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
+	if err := p.pr.checkCanceled(); err != nil {
+		return 0, err
+	}
 	n, err := p.w.Write(b)
 	p.pr.add(int64(n))
+	if err == nil {
+		err = p.pr.checkCanceled()
+	}
+	return n, err
+}
+
+type contextReader struct {
+	r  io.Reader
+	pr *transferProgress
+}
+
+func (r *contextReader) Read(p []byte) (int, error) {
+	if err := r.pr.checkCanceled(); err != nil {
+		return 0, err
+	}
+	n, err := r.r.Read(p)
+	if err == nil {
+		err = r.pr.checkCanceled()
+	}
 	return n, err
 }
 
@@ -111,10 +151,16 @@ type transferTarget interface {
 // 优先分片并行；失败时调用 reset 换一个干净的目的地（调用方负责丢弃半截数据）
 // 并退回单流 io.Copy 重传。返回实际写入的字节数。
 func transferThrough(dst transferTarget, src transferSource, size int64, pr *transferProgress, reset func() (transferTarget, error)) (int64, error) {
+	if err := pr.checkCanceled(); err != nil {
+		return 0, err
+	}
 	var chunkErr error
 	if size >= minChunkedSize {
 		if err := chunkedCopy(src, dst, size, pr); err != nil {
 			chunkErr = err
+			if errors.Is(err, errTransferCanceled) {
+				return 0, err
+			}
 		} else {
 			pr.flush()
 			return size, nil
@@ -130,7 +176,7 @@ func transferThrough(dst transferTarget, src transferSource, size int64, pr *tra
 		pr.restart()
 	}
 
-	written, err := io.Copy(&progressWriter{w: dst, pr: pr}, src)
+	written, err := io.Copy(&progressWriter{w: dst, pr: pr}, &contextReader{r: src, pr: pr})
 	pr.flush()
 	if err != nil {
 		if chunkErr != nil {
@@ -161,6 +207,15 @@ func chunkedCopy(src io.ReaderAt, dst io.WriterAt, size int64, pr *transferProgr
 			defer wg.Done()
 			buf := make([]byte, chunkSize)
 			for off := range jobs {
+				if err := pr.checkCanceled(); err != nil {
+					mu.Lock()
+					if !failed {
+						failed = true
+						errCh <- err
+					}
+					mu.Unlock()
+					continue
+				}
 				// 失败后继续排空 jobs，避免生产者阻塞。
 				mu.Lock()
 				stop := failed
@@ -195,8 +250,25 @@ func chunkedCopy(src io.ReaderAt, dst io.WriterAt, size int64, pr *transferProgr
 		}()
 	}
 
+stopProduction:
 	for off := int64(0); off < size; off += chunkSize {
-		jobs <- off
+		mu.Lock()
+		stopped := failed
+		mu.Unlock()
+		if stopped {
+			break stopProduction
+		}
+		select {
+		case jobs <- off:
+		case <-pr.ctxDone():
+			mu.Lock()
+			if !failed {
+				failed = true
+				errCh <- errTransferCanceled
+			}
+			mu.Unlock()
+			break stopProduction
+		}
 	}
 	close(jobs)
 	wg.Wait()
@@ -207,6 +279,13 @@ func chunkedCopy(src io.ReaderAt, dst io.WriterAt, size int64, pr *transferProgr
 	default:
 		return nil
 	}
+}
+
+func (p *transferProgress) ctxDone() <-chan struct{} {
+	if p == nil || p.ctx == nil {
+		return nil
+	}
+	return p.ctx.Done()
 }
 
 // writeFullAt 写完整个 buf 或返回错误（io.WriterAt 语义）。

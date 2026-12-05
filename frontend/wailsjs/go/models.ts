@@ -543,6 +543,7 @@ export namespace model {
 	}
 	
 	export class OpenOptions {
+	    skipAutoStartTunnels: boolean;
 	    assetID: string;
 	    cols: number;
 	    rows: number;
@@ -554,6 +555,7 @@ export namespace model {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.skipAutoStartTunnels = source["skipAutoStartTunnels"];
 	        this.assetID = source["assetID"];
 	        this.cols = source["cols"];
 	        this.rows = source["rows"];
@@ -837,6 +839,7 @@ export namespace model {
 		}
 	}
 	export class TunnelStatus {
+	    sessionID: string;
 	    tunnelID: string;
 	    assetID: string;
 	    name: string;
@@ -852,6 +855,7 @@ export namespace model {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionID = source["sessionID"];
 	        this.tunnelID = source["tunnelID"];
 	        this.assetID = source["assetID"];
 	        this.name = source["name"];

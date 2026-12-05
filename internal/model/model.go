@@ -193,10 +193,11 @@ type RemoteStats struct {
 
 // OpenOptions is the request to start a session.
 type OpenOptions struct {
-	AssetID string `json:"assetID"`
-	Cols    int    `json:"cols"`
-	Rows    int    `json:"rows"`
-	Title   string `json:"title"`
+	SkipAutoStartTunnels bool   `json:"skipAutoStartTunnels"`
+	AssetID              string `json:"assetID"`
+	Cols                 int    `json:"cols"`
+	Rows                 int    `json:"rows"`
+	Title                string `json:"title"`
 }
 
 // ExternalLaunchRequest 是本地客户端适配器产生的脱敏连接请求；凭据不进入 UI 模型。
@@ -269,12 +270,13 @@ type SFTPEntry struct {
 	LinkTarget string `json:"linkTarget"`
 }
 
-// TransferProgress is emitted while a file is uploaded or downloaded.
+// TransferProgress is emitted while a file is uploaded, downloaded, or copied
+// between two remote SFTP sessions.
 type TransferProgress struct {
 	ID        string `json:"id"`
 	SessionID string `json:"sessionID"`
 	Name      string `json:"name"`
-	Direction string `json:"direction"` // upload | download
+	Direction string `json:"direction"` // upload | download | copy
 	Current   int64  `json:"current"`
 	Total     int64  `json:"total"`
 	SrcPath   string `json:"srcPath"`
@@ -315,6 +317,7 @@ type SyncRecord struct {
 
 // TunnelStatus reports one running or stopped forwarding rule.
 type TunnelStatus struct {
+	SessionID string `json:"sessionID"`
 	TunnelID  string `json:"tunnelID"`
 	AssetID   string `json:"assetID"`
 	Name      string `json:"name"`
@@ -502,8 +505,10 @@ type SessionDataEvent struct {
 
 // SessionClosedEvent reports that a terminal ended.
 type SessionClosedEvent struct {
-	SessionID string `json:"sessionID"`
-	Reason    string `json:"reason"`
+	Reconnect bool     `json:"reconnect"`
+	TunnelIDs []string `json:"tunnelIDs"`
+	SessionID string   `json:"sessionID"`
+	Reason    string   `json:"reason"`
 }
 
 // HostKeyEvent reports a host-key trust decision:

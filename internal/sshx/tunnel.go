@@ -22,6 +22,9 @@ type runningTunnel struct {
 	state     string
 	message   string
 	startedAt time.Time
+	connMu    sync.Mutex
+	conns     map[net.Conn]struct{}
+	closed    bool
 }
 
 // StartTunnel starts a forwarding rule on a live session.
@@ -30,60 +33,80 @@ func (m *Manager) StartTunnel(sessionID string, t model.Tunnel) (model.TunnelSta
 	if !ok {
 		return model.TunnelStatus{}, fmt.Errorf("会话 %s 不存在", sessionID)
 	}
-	if t.BindPort <= 0 {
+	if t.BindPort <= 0 || t.BindPort > 65535 {
 		return model.TunnelStatus{}, errors.New("绑定端口无效")
 	}
-	bindIP := t.BindIP
-	if bindIP == "" {
-		bindIP = "127.0.0.1"
+	if t.Disabled {
+		return model.TunnelStatus{}, errors.New("隧道已禁用")
 	}
-	bindAddr := net.JoinHostPort(bindIP, strconv.Itoa(t.BindPort))
-
-	var (
-		listener net.Listener
-		err      error
-	)
+	if t.BindIP == "" {
+		t.BindIP = "127.0.0.1"
+	}
+	s.tunnelMu.Lock()
+	if s.closed {
+		s.tunnelMu.Unlock()
+		return model.TunnelStatus{}, errors.New("会话已关闭")
+	}
+	if existing := s.tunnels[t.ID]; existing != nil {
+		if existing.state == "running" {
+			st := tunnelStatus(s, existing, "running", "")
+			s.tunnelMu.Unlock()
+			return st, nil
+		}
+		delete(s.tunnels, t.ID)
+		existing.close()
+	}
+	var listener net.Listener
+	var err error
+	bindAddr := net.JoinHostPort(t.BindIP, strconv.Itoa(t.BindPort))
 	switch t.Type {
 	case model.TunnelLocal, model.TunnelLocalSOCKS5:
 		listener, err = net.Listen("tcp", bindAddr)
 	case model.TunnelRemote, model.TunnelRemoteSOCKS5:
-		// Ask the remote side to listen; requires AllowTcpForwarding yes.
 		listener, err = s.client.Listen("tcp", bindAddr)
 	default:
-		return model.TunnelStatus{}, fmt.Errorf("未知隧道类型 %q", t.Type)
+		err = fmt.Errorf("未知隧道类型 %q", t.Type)
 	}
 	if err != nil {
-		st := model.TunnelStatus{
-			TunnelID: t.ID, AssetID: s.AssetID, Name: t.Name, State: "error",
-			BindIP: bindIP, BindPort: t.BindPort,
-			Message: fmt.Sprintf("启动失败: %v", err),
-		}
+		s.tunnelMu.Unlock()
+		st := model.TunnelStatus{SessionID: sessionID, TunnelID: t.ID, AssetID: s.AssetID,
+			Name: t.Name, State: "error", BindIP: t.BindIP, BindPort: t.BindPort,
+			Message: fmt.Sprintf("启动失败: %v", err)}
 		m.reportTunnel(st)
 		return st, fmt.Errorf("启动隧道失败: %w", err)
 	}
-
-	startedAt := time.Now().UTC()
-	rt := &runningTunnel{tunnel: t, sessionID: sessionID, listener: listener, state: "running", startedAt: startedAt}
-	s.tunnelMu.Lock()
+	rt := &runningTunnel{tunnel: t, sessionID: sessionID, listener: listener,
+		state: "running", startedAt: time.Now().UTC(), conns: map[net.Conn]struct{}{}}
 	if s.tunnels == nil {
 		s.tunnels = map[string]*runningTunnel{}
 	}
-	if existing, ok := s.tunnels[t.ID]; ok && existing != nil {
-		_ = existing.listener.Close()
-	}
 	s.tunnels[t.ID] = rt
+	st := tunnelStatus(s, rt, "running", "")
 	s.tunnelMu.Unlock()
-
 	go m.acceptLoop(s, rt)
-
-	st := model.TunnelStatus{
-		TunnelID: t.ID, AssetID: s.AssetID, Name: t.Name, State: "running",
-		BindIP: bindIP, BindPort: t.BindPort,
-		StartedAt: startedAt.Format(time.RFC3339),
-		Message:   describeTunnel(t, bindIP, t.BindPort),
-	}
 	m.reportTunnel(st)
 	return st, nil
+}
+
+func tunnelStatus(s *Session, rt *runningTunnel, state, message string) model.TunnelStatus {
+	if message == "" {
+		message = describeTunnel(rt.tunnel, rt.tunnel.BindIP, rt.tunnel.BindPort)
+	}
+	return model.TunnelStatus{SessionID: s.ID, TunnelID: rt.tunnel.ID, AssetID: s.AssetID,
+		Name: rt.tunnel.Name, State: state, Message: message, BindIP: rt.tunnel.BindIP,
+		BindPort: rt.tunnel.BindPort, StartedAt: rt.startedAt.Format(time.RFC3339)}
+}
+
+func (rt *runningTunnel) close() {
+	rt.stopOnce.Do(func() {
+		_ = rt.listener.Close()
+		rt.connMu.Lock()
+		rt.closed = true
+		for conn := range rt.conns {
+			_ = conn.Close()
+		}
+		rt.connMu.Unlock()
+	})
 }
 
 func describeTunnel(t model.Tunnel, bindIP string, bindPort int) string {
@@ -104,14 +127,40 @@ func (m *Manager) acceptLoop(s *Session, rt *runningTunnel) {
 	for {
 		conn, err := rt.listener.Accept()
 		if err != nil {
+			s.tunnelMu.Lock()
+			active := !s.closed && s.tunnels[rt.tunnel.ID] == rt
+			if active {
+				// Keep the user's running intent until explicit stop or session teardown.
+				// Remote listeners can fail before the SSH closed event arrives.
+				rt.state = "error"
+				rt.message = "隧道监听已中断：" + err.Error()
+			}
+			s.tunnelMu.Unlock()
+			if active {
+				rt.close()
+				m.reportTunnel(tunnelStatus(s, rt, "error", "隧道监听已中断："+err.Error()))
+			}
 			return
 		}
+		rt.connMu.Lock()
+		if rt.closed {
+			rt.connMu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		rt.conns[conn] = struct{}{}
+		rt.connMu.Unlock()
 		go m.handleTunnelConn(s, rt, conn)
 	}
 }
 
 func (m *Manager) handleTunnelConn(s *Session, rt *runningTunnel, conn net.Conn) {
-	defer conn.Close()
+	defer func() {
+		_ = conn.Close()
+		rt.connMu.Lock()
+		delete(rt.conns, conn)
+		rt.connMu.Unlock()
+	}()
 	t := rt.tunnel
 
 	switch t.Type {
@@ -180,15 +229,8 @@ func (m *Manager) StopTunnel(sessionID, tunnelID string) error {
 	if !found || rt == nil {
 		return nil
 	}
-	_ = rt.listener.Close()
-	rt.stopOnce.Do(func() { rt.state = "stopped" })
-
-	st := model.TunnelStatus{
-		TunnelID: tunnelID, AssetID: s.AssetID, Name: rt.tunnel.Name, State: "stopped",
-		BindIP: rt.tunnel.BindIP, BindPort: rt.tunnel.BindPort, Message: "已停止",
-		StartedAt: rt.startedAt.Format(time.RFC3339),
-	}
-	m.reportTunnel(st)
+	rt.close()
+	m.reportTunnel(tunnelStatus(s, rt, "stopped", "已停止"))
 	return nil
 }
 
@@ -208,12 +250,7 @@ func (m *Manager) TunnelStatuses() []model.TunnelStatus {
 			if rt == nil {
 				continue
 			}
-			out = append(out, model.TunnelStatus{
-				TunnelID: rt.tunnel.ID, AssetID: s.AssetID, Name: rt.tunnel.Name,
-				State: rt.state, Message: describeTunnel(rt.tunnel, rt.tunnel.BindIP, rt.tunnel.BindPort),
-				BindIP: rt.tunnel.BindIP, BindPort: rt.tunnel.BindPort,
-				StartedAt: rt.startedAt.Format(time.RFC3339),
-			})
+			out = append(out, tunnelStatus(s, rt, rt.state, rt.message))
 		}
 		s.tunnelMu.Unlock()
 	}
@@ -231,23 +268,28 @@ func (m *Manager) AutoStartTunnels(sessionID string, tunnels []model.Tunnel) []m
 			out = append(out, st)
 		} else {
 			out = append(out, model.TunnelStatus{
-				TunnelID: t.ID, Name: t.Name, State: "error", Message: err.Error(),
+				SessionID: sessionID, TunnelID: t.ID, Name: t.Name, State: "error", Message: err.Error(),
 			})
 		}
 	}
 	return out
 }
 
-func (m *Manager) stopSessionTunnels(s *Session) {
+func (m *Manager) stopSessionTunnels(s *Session) []string {
 	s.tunnelMu.Lock()
+	s.closed = true
 	tunnels := s.tunnels
 	s.tunnels = map[string]*runningTunnel{}
 	s.tunnelMu.Unlock()
-	for _, rt := range tunnels {
+	ids := make([]string, 0, len(tunnels))
+	for id, rt := range tunnels {
 		if rt != nil && rt.listener != nil {
-			_ = rt.listener.Close()
+			ids = append(ids, id)
+			rt.close()
+			m.reportTunnel(tunnelStatus(s, rt, "stopped", "所属 SSH 会话已断开"))
 		}
 	}
+	return ids
 }
 
 func (m *Manager) reportTunnel(st model.TunnelStatus) {

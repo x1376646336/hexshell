@@ -8,8 +8,9 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { ChevronDown, ChevronUp, Clipboard, ClipboardPaste, Search, X } from 'lucide-vue-next'
 import '@xterm/xterm/css/xterm.css'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
-import { BroadcastWrite, ClientLog, ReadySession, ResizeSession, WriteSession } from '../../wailsjs/go/main/App'
+import { BroadcastWrite, ClientLog, ReadySession, ResizeSession, SessionCwd, WriteSession } from '../../wailsjs/go/main/App'
 import { b64Decode, b64Encode, highlightChunk, type HighlightRuleLike, type SessionDataEvent } from '../lib/api'
+import { isRemotePathDrag, readRemotePathDragPaths, remotePathsText } from '../lib/remotePathDrag'
 
 const props = defineProps<{
   sessionId: string
@@ -79,6 +80,9 @@ const DARK_THEME = {
   brightMagenta: '#c678dd',
   brightCyan: '#56b6c2',
   brightWhite: '#ffffff',
+  scrollbarSliderBackground: 'rgba(148, 163, 184, 0.32)',
+  scrollbarSliderHoverBackground: 'rgba(148, 163, 184, 0.56)',
+  scrollbarSliderActiveBackground: 'rgba(148, 163, 184, 0.72)',
 }
 
 const LIGHT_THEME = {
@@ -103,6 +107,9 @@ const LIGHT_THEME = {
   brightMagenta: '#a647b2',
   brightCyan: '#0993a3',
   brightWhite: '#1d2939',
+  scrollbarSliderBackground: 'rgba(100, 116, 139, 0.34)',
+  scrollbarSliderHoverBackground: 'rgba(100, 116, 139, 0.56)',
+  scrollbarSliderActiveBackground: 'rgba(71, 85, 105, 0.72)',
 }
 
 function terminalTheme() {
@@ -198,9 +205,10 @@ function syncSize() {
 }
 
 /** Send keystrokes to this session, or to every broadcast target at once. */
+let droppingRemotePath = false
 function send(data: string) {
   if (!data) return
-  const targets = props.broadcastIds ?? []
+  const targets = droppingRemotePath ? [] : props.broadcastIds ?? []
   const payload = b64Encode(data)
   if (targets.length > 1 && targets.includes(props.sessionId)) {
     void BroadcastWrite(targets, payload).catch((e) => emit('notice', String(e)))
@@ -303,6 +311,9 @@ onMounted(() => {
     fontFamily: props.fontFamily || 'Menlo, Monaco, monospace',
     scrollback: props.scrollback || 10000,
     theme: terminalTheme(),
+    // xterm uses the overview-ruler width as its custom scrollbar width.
+    // Keep the rail subtle so it does not consume a large strip of the pane.
+    overviewRuler: { width: 6 },
     allowProposedApi: true,
   })
 
@@ -544,6 +555,39 @@ function write(text: string) {
   term?.paste(text)
 }
 
+function onRemotePathDragOver(event: DragEvent) {
+  if (!isRemotePathDrag(event.dataTransfer)) return
+  event.preventDefault()
+  event.stopPropagation()
+  event.dataTransfer.dropEffect = 'copy'
+}
+
+async function onRemotePathDrop(event: DragEvent) {
+  if (!isRemotePathDrag(event.dataTransfer)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!term) return
+  const target = term
+  const sessionId = props.sessionId
+  try {
+    // DataTransfer is readable only during the synchronous drop callback.
+    const paths = readRemotePathDragPaths(event.dataTransfer)
+    // Query the actual destination pane, not the shared tab or SFTP directory.
+    const cwd = await SessionCwd(sessionId).catch(() => '')
+    if (term !== target || props.sessionId !== sessionId) return
+    const text = remotePathsText(paths, cwd)
+    // Use xterm paste (including bracketed-paste support), never execute().
+    // An explicit drop targets this pane only, even with broadcast enabled.
+    droppingRemotePath = true
+    term.paste(text)
+    term.focus()
+  } catch (e) {
+    emit('notice', `拖入路径失败：${String(e)}`)
+  } finally {
+    droppingRemotePath = false
+  }
+}
+
 /** Inject input through xterm's user-input path for the packaged self-test. */
 function simulateInput(text: string) {
   term?.input(text, true)
@@ -597,7 +641,7 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
 
 <template>
   <div class="term-wrap">
-    <div ref="host" class="term-host" @contextmenu.prevent.stop="openContextMenu"></div>
+    <div ref="host" class="term-host" @contextmenu.prevent.stop="openContextMenu" @dragover.capture="onRemotePathDragOver" @drop.capture="onRemotePathDrop"></div>
 
     <section v-if="searchOpen" class="terminal-search" role="search" @keydown="onSearchKeydown">
       <Search :size="15" aria-hidden="true" />

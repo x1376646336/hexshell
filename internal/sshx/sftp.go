@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -568,50 +569,53 @@ func (m *Manager) SFTPDownload(id, remotePath, localDir string) (model.SyncRecor
 		AssetID: assetID, Name: path.Base(remotePath), Direction: "download",
 		SrcPath: remotePath, DstPath: localDir,
 	}
+	transferID, transferCtx := m.startTransfer(id)
+	defer m.finishTransfer(transferID)
 	if info.IsDir() {
 		localPath := filepath.Join(localDir, path.Base(remotePath))
 		rec.DstPath = localPath
-		if err := downloadTree(m, client, id, remotePath, localPath, &rec); err != nil {
+		if err := downloadTree(m, client, id, transferID, transferCtx, remotePath, localPath, &rec); err != nil {
 			rec.Error = err.Error()
 			m.emitTransfer(model.TransferProgress{
-				SessionID: id, Name: rec.Name, Direction: "download", Error: err.Error(),
+				ID: transferID, SessionID: id, Name: rec.Name, Direction: "download", Error: err.Error(),
 				SrcPath: remotePath, DstPath: localPath, Current: rec.Size, Total: rec.Size,
 			})
 			return rec, err
 		}
 		m.emitTransfer(model.TransferProgress{
-			SessionID: id, Name: rec.Name, Direction: "download", Done: true,
+			ID: transferID, SessionID: id, Name: rec.Name, Direction: "download", Done: true,
 			SrcPath: rec.SrcPath, DstPath: rec.DstPath, Current: rec.Size, Total: rec.Size,
 		})
 		return rec, nil
 	}
 
 	localPath := filepath.Join(localDir, path.Base(remotePath))
-	written, err := downloadFile(m, client, id, remotePath, localPath, info.Size())
+	written, err := downloadFile(m, client, id, transferID, transferCtx, remotePath, localPath, info.Size())
 	rec.Size = written
 	rec.DstPath = localPath
 	if err != nil {
 		rec.Error = err.Error()
 		m.emitTransfer(model.TransferProgress{
-			SessionID: id, Name: rec.Name, Direction: "download", Error: err.Error(),
+			ID: transferID, SessionID: id, Name: rec.Name, Direction: "download", Error: err.Error(),
 			SrcPath: remotePath, DstPath: localPath, Current: written, Total: info.Size(),
 		})
 		return rec, err
 	}
 	m.emitTransfer(model.TransferProgress{
-		SessionID: id, Name: rec.Name, Direction: "download", Done: true,
+		ID: transferID, SessionID: id, Name: rec.Name, Direction: "download", Done: true,
 		SrcPath: remotePath, DstPath: localPath, Current: written, Total: written,
 	})
 	return rec, nil
 }
 
-func downloadFile(m *Manager, client *sftp.Client, sessionID, remotePath, localPath string, size int64) (int64, error) {
+func downloadFile(m *Manager, client *sftp.Client, sessionID, transferID string, transferCtx context.Context, remotePath, localPath string, size int64) (int64, error) {
 	pr := &transferProgress{
 		meta: model.TransferProgress{
-			SessionID: sessionID, Name: path.Base(remotePath), Direction: "download",
+			ID: transferID, SessionID: sessionID, Name: path.Base(remotePath), Direction: "download",
 			SrcPath: remotePath, DstPath: localPath, Total: size,
 		},
 		emit: m.emitTransfer,
+		ctx:  transferCtx,
 	}
 	pr.flush()
 	src, err := client.Open(remotePath)
@@ -652,9 +656,14 @@ func downloadFile(m *Manager, client *sftp.Client, sessionID, remotePath, localP
 	return written, nil
 }
 
-func downloadTree(m *Manager, client *sftp.Client, sessionID, remoteRoot, localRoot string, rec *model.SyncRecord) error {
+func downloadTree(m *Manager, client *sftp.Client, sessionID, transferID string, transferCtx context.Context, remoteRoot, localRoot string, rec *model.SyncRecord) error {
 	walker := client.Walk(remoteRoot)
 	for walker.Step() {
+		select {
+		case <-transferCtx.Done():
+			return errTransferCanceled
+		default:
+		}
 		if err := walker.Err(); err != nil {
 			return fmt.Errorf("遍历远端目录失败: %w", err)
 		}
@@ -673,7 +682,7 @@ func downloadTree(m *Manager, client *sftp.Client, sessionID, remoteRoot, localR
 		if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
 			return err
 		}
-		n, err := downloadFile(m, client, sessionID, remote, local, walker.Stat().Size())
+		n, err := downloadFile(m, client, sessionID, transferID, transferCtx, remote, local, walker.Stat().Size())
 		rec.Size += n
 		if err != nil {
 			return err
@@ -708,49 +717,52 @@ func (m *Manager) SFTPUpload(id, localPath, remoteDir string, overwrite bool) (m
 		AssetID: assetID, Name: filepath.Base(localPath), Direction: "upload",
 		SrcPath: localPath, DstPath: remoteDir,
 	}
+	transferID, transferCtx := m.startTransfer(id)
+	defer m.finishTransfer(transferID)
 	if info.IsDir() {
 		target := path.Join(remoteDir, filepath.Base(localPath))
-		if err := uploadTree(m, client, id, localPath, target, overwrite, &rec); err != nil {
+		if err := uploadTree(m, client, id, transferID, transferCtx, localPath, target, overwrite, &rec); err != nil {
 			rec.Error = err.Error()
 			m.emitTransfer(model.TransferProgress{
-				SessionID: id, Name: rec.Name, Direction: "upload", Error: err.Error(),
+				ID: transferID, SessionID: id, Name: rec.Name, Direction: "upload", Error: err.Error(),
 				SrcPath: localPath, DstPath: target, Current: rec.Size, Total: rec.Size,
 			})
 			return rec, err
 		}
 		m.emitTransfer(model.TransferProgress{
-			SessionID: id, Name: rec.Name, Direction: "upload", Done: true,
+			ID: transferID, SessionID: id, Name: rec.Name, Direction: "upload", Done: true,
 			SrcPath: localPath, DstPath: target, Current: rec.Size, Total: rec.Size,
 		})
 		return rec, nil
 	}
 
 	target := path.Join(remoteDir, filepath.Base(localPath))
-	written, err := uploadFile(m, client, id, localPath, target, info.Size(), overwrite)
+	written, err := uploadFile(m, client, id, transferID, transferCtx, localPath, target, info.Size(), overwrite)
 	rec.Size = written
 	rec.DstPath = target
 	if err != nil {
 		rec.Error = err.Error()
 		m.emitTransfer(model.TransferProgress{
-			SessionID: id, Name: rec.Name, Direction: "upload", Error: err.Error(),
+			ID: transferID, SessionID: id, Name: rec.Name, Direction: "upload", Error: err.Error(),
 			SrcPath: localPath, DstPath: target, Current: written, Total: info.Size(),
 		})
 		return rec, err
 	}
 	m.emitTransfer(model.TransferProgress{
-		SessionID: id, Name: rec.Name, Direction: "upload", Done: true,
+		ID: transferID, SessionID: id, Name: rec.Name, Direction: "upload", Done: true,
 		SrcPath: localPath, DstPath: target, Current: written, Total: written,
 	})
 	return rec, nil
 }
 
-func uploadFile(m *Manager, client *sftp.Client, sessionID, localPath, remotePath string, size int64, overwrite bool) (int64, error) {
+func uploadFile(m *Manager, client *sftp.Client, sessionID, transferID string, transferCtx context.Context, localPath, remotePath string, size int64, overwrite bool) (int64, error) {
 	pr := &transferProgress{
 		meta: model.TransferProgress{
-			SessionID: sessionID, Name: path.Base(remotePath), Direction: "upload",
+			ID: transferID, SessionID: sessionID, Name: path.Base(remotePath), Direction: "upload",
 			SrcPath: localPath, DstPath: remotePath, Total: size,
 		},
 		emit: m.emitTransfer,
+		ctx:  transferCtx,
 	}
 	pr.flush()
 	if !overwrite {
@@ -798,8 +810,13 @@ func uploadFile(m *Manager, client *sftp.Client, sessionID, localPath, remotePat
 	return written, nil
 }
 
-func uploadTree(m *Manager, client *sftp.Client, sessionID, localRoot, remoteRoot string, overwrite bool, rec *model.SyncRecord) error {
+func uploadTree(m *Manager, client *sftp.Client, sessionID, transferID string, transferCtx context.Context, localRoot, remoteRoot string, overwrite bool, rec *model.SyncRecord) error {
 	return filepath.WalkDir(localRoot, func(p string, d os.DirEntry, err error) error {
+		select {
+		case <-transferCtx.Done():
+			return errTransferCanceled
+		default:
+		}
 		if err != nil {
 			return err
 		}
@@ -815,7 +832,7 @@ func uploadTree(m *Manager, client *sftp.Client, sessionID, localRoot, remoteRoo
 		if statErr != nil {
 			return statErr
 		}
-		n, upErr := uploadFile(m, client, sessionID, p, remote, info.Size(), overwrite)
+		n, upErr := uploadFile(m, client, sessionID, transferID, transferCtx, p, remote, info.Size(), overwrite)
 		rec.Size += n
 		return upErr
 	})

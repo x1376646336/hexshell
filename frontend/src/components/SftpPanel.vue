@@ -57,8 +57,10 @@ import {
   PickLocalDir,
   PickLocalFiles,
   SftpChmod,
+  CancelTransfer,
   SftpDelete,
   SftpDownload,
+  SftpCopyRemote,
   SftpExtract,
   SftpHome,
   SftpList,
@@ -68,10 +70,12 @@ import {
   SftpRename,
   SftpUploadMany,
   SftpWriteFile,
+  Sessions,
   SyncHistory,
 } from '../../wailsjs/go/main/App'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 import { errorText } from '../lib/api'
+import { setRemotePathDrag } from '../lib/remotePathDrag'
 
 /**
  * Event payload of `sftp:progress`. The Go struct is not reachable from a bound
@@ -117,6 +121,7 @@ interface Row {
 /** One live transfer rendered in the progress area. */
 interface TransferRow {
   key: string
+  id: string
   name: string
   direction: string
   current: number
@@ -125,6 +130,7 @@ interface TransferRow {
   error: string
   srcPath: string
   dstPath: string
+  cancelling: boolean
 }
 
 interface Summary {
@@ -362,8 +368,18 @@ const uploadConflict = ref<UploadConflictDialog | null>(null)
 const transfers = ref<TransferRow[]>([])
 const summary = ref<Summary | null>(null)
 const transferDetailsOpen = ref(false)
-const transferFilter = ref<'all' | 'download' | 'upload'>('all')
+const transferFilter = ref<'all' | 'download' | 'upload' | 'copy'>('all')
 let resolveUploadConflict: ((choice: UploadConflictChoice) => void) | null = null
+
+// remote-to-remote copy
+const remoteCopyOpen = ref(false)
+const remoteCopyBusy = ref(false)
+const remoteCopySessions = ref<model.SessionInfo[]>([])
+const remoteCopyDestinationSession = ref('')
+const remoteCopyDestinationDir = ref('')
+const remoteCopyOverwrite = ref(false)
+const remoteCopyError = ref('')
+const remoteCopySource = computed(() => actionRows.value.length === 1 ? actionRows.value[0] : null)
 
 // text editor
 const editorOpen = ref(false)
@@ -441,6 +457,7 @@ const detailedTransfers = computed(() => [...transfers.value].reverse().filter((
 const latestTransfer = computed<TransferRow | null>(() => detailedTransfers.value[0] ?? null)
 const downloadCount = computed(() => transfers.value.filter((row) => row.direction === 'download').length)
 const uploadCount = computed(() => transfers.value.filter((row) => row.direction === 'upload').length)
+const copyCount = computed(() => transfers.value.filter((row) => row.direction === 'copy').length)
 const transferStats = computed(() => {
   let running = 0
   let completed = 0
@@ -778,6 +795,18 @@ function selectRow(row: Row) {
   selectedPath.value = row.entry.path
 }
 
+function dragRemotePath(row: Row, event: DragEvent) {
+  closeContextMenu()
+  if (!event.dataTransfer) return
+  const targets = checkedSet.value.has(row.entry.path) ? selectedRows.value : [row]
+  try {
+    setRemotePathDrag(event.dataTransfer, targets.map((item) => item.entry.path))
+  } catch (e) {
+    event.preventDefault()
+    fail(e, '拖入文件路径')
+  }
+}
+
 function onRowPointerDown(row: Row, event: PointerEvent) {
   if (event.button !== 0) return
   selectRow(row)
@@ -845,6 +874,54 @@ function contextOpen() {
 function contextDownload() {
   closeContextMenu()
   askDownload()
+}
+
+async function openRemoteCopyDialog() {
+  closeContextMenu()
+  const source = remoteCopySource.value
+  if (!source || !needSession()) return
+  remoteCopyError.value = ''
+  remoteCopyDestinationDir.value = ''
+  remoteCopyOverwrite.value = false
+  try {
+    const sessions = await Sessions()
+    remoteCopySessions.value = (sessions ?? []).filter((item) => item.id !== props.sessionId)
+    remoteCopyDestinationSession.value = remoteCopySessions.value[0]?.id ?? ''
+    if (remoteCopyDestinationSession.value) {
+      try { remoteCopyDestinationDir.value = await SftpHome(remoteCopyDestinationSession.value) } catch { remoteCopyDestinationDir.value = '.' }
+    }
+    remoteCopyOpen.value = true
+  } catch (e) {
+    fail(e, '读取目标服务器')
+  }
+}
+
+function closeRemoteCopyDialog() {
+  if (remoteCopyBusy.value) return
+  remoteCopyOpen.value = false
+  remoteCopyError.value = ''
+}
+
+async function changeRemoteCopyDestination(id: string) {
+  remoteCopyDestinationSession.value = id
+  if (!id) return
+  try { remoteCopyDestinationDir.value = await SftpHome(id) } catch { remoteCopyDestinationDir.value = '.' }
+}
+
+async function submitRemoteCopy() {
+  const source = remoteCopySource.value
+  if (!source || !remoteCopyDestinationSession.value || remoteCopyBusy.value) return
+  const targetDir = remoteCopyDestinationDir.value.trim() || '.'
+  remoteCopyBusy.value = true
+  remoteCopyError.value = ''
+  try {
+    await SftpCopyRemote(props.sessionId, remoteCopyDestinationSession.value, source.entry.path, targetDir, remoteCopyOverwrite.value)
+    remoteCopyOpen.value = false
+  } catch (e) {
+    remoteCopyError.value = errorText(e)
+  } finally {
+    remoteCopyBusy.value = false
+  }
 }
 
 function contextExtract() {
@@ -1099,6 +1176,7 @@ function onProgress(raw: unknown) {
   if (!row) {
     row = {
       key,
+      id: e.id,
       name: e.name,
       direction: e.direction,
       current: 0,
@@ -1107,6 +1185,7 @@ function onProgress(raw: unknown) {
       error: '',
       srcPath: e.srcPath,
       dstPath: e.dstPath,
+      cancelling: false,
     }
     transfers.value.push(row)
   }
@@ -1115,6 +1194,7 @@ function onProgress(raw: unknown) {
   row.srcPath = e.srcPath || row.srcPath
   row.dstPath = e.dstPath || row.dstPath
   if (e.error) {
+    row.cancelling = false
     row.error = e.error
     row.done = true
   } else {
@@ -1127,7 +1207,7 @@ function onProgress(raw: unknown) {
       }
     }
   }
-  if (e.error && !isUploadConflictError(e.error)) {
+  if (e.error && !e.error.includes('传输已取消') && !isUploadConflictError(e.error)) {
     fail(e.error, `传输 ${e.name}`)
   }
   if (e.done) {
@@ -1174,6 +1254,17 @@ function operationPercent(current: number, total: number): number {
 
 function dropTransfer(key: string) {
   transfers.value = transfers.value.filter((t) => t.key !== key)
+}
+
+async function cancelTransfer(row: TransferRow) {
+  if (row.done || row.error || row.cancelling || !row.id) return
+  row.cancelling = true
+  try {
+    await CancelTransfer(props.sessionId, row.id)
+  } catch (e) {
+    row.cancelling = false
+    fail(e, '取消传输')
+  }
 }
 
 function clearTransfers() {
@@ -1292,8 +1383,8 @@ async function uploadSelectedPaths(paths: string[]): Promise<number> {
 }
 
 function transferLabel(row: TransferRow): string {
-  if (row.error) return '失败'
-  if (!row.done) return '进行中'
+  if (row.error) return row.error.includes('传输已取消') ? '已取消' : '失败'
+  if (!row.done) return row.direction === 'copy' ? '复制中' : '进行中'
   return '完成'
 }
 
@@ -2003,6 +2094,8 @@ onBeforeUnmount(() => {
             v-for="row in rows"
             :key="row.key"
             class="trow"
+            draggable="true"
+            @dragstart="dragRemotePath(row, $event)"
             :class="{
               selected: row.entry.path === selectedPath || checkedSet.has(row.entry.path),
               pressed: row.entry.path === pressedPath,
@@ -2020,7 +2113,7 @@ onBeforeUnmount(() => {
                 @change="toggleCheck(row.entry.path)"
               />
             </span>
-            <span class="col-name" :title="row.entry.linkTarget ? `${row.entry.path} → ${row.entry.linkTarget}` : row.entry.path">
+            <span class="col-name" draggable="true" @dragstart.stop="dragRemotePath(row, $event)" :title="row.entry.linkTarget ? `${row.entry.path} → ${row.entry.linkTarget}` : row.entry.path">
               <span :class="['ico', `ico-${fileVisual(row.entry).tone}`]" aria-hidden="true">
                 <component :is="fileVisual(row.entry).icon" :size="18" />
               </span>
@@ -2121,6 +2214,9 @@ onBeforeUnmount(() => {
         </button>
         <button role="menuitem" :disabled="!canDownload" @click="contextDownload">
           <ArrowDownToLine :size="14" />下载
+        </button>
+        <button role="menuitem" :disabled="actionRows.length !== 1" @click="openRemoteCopyDialog">
+          <ArrowRight :size="14" />复制到服务器…
         </button>
         <button
           role="menuitem"
@@ -2297,7 +2393,38 @@ onBeforeUnmount(() => {
       </form>
     </div>
 
-    <!-- ================= transfers ================= -->
+    <div v-if="remoteCopyOpen" class="overlay">
+      <form class="card remote-copy-dialog" role="dialog" aria-modal="true" aria-labelledby="remote-copy-title" @submit.prevent="submitRemoteCopy">
+        <header class="remote-copy-head">
+          <span class="remote-copy-icon"><ArrowRight :size="17" /></span>
+          <span><strong id="remote-copy-title">复制到服务器</strong><small>通过本地安全中转，不在源服务器执行 scp</small></span>
+          <button class="mini icon-only" type="button" title="关闭" aria-label="关闭" :disabled="remoteCopyBusy" @click="closeRemoteCopyDialog"><X :size="14" /></button>
+        </header>
+        <div class="remote-copy-body">
+          <label class="field-label">源文件</label>
+          <div class="remote-copy-source" :title="remoteCopySource?.entry.path">{{ remoteCopySource?.entry.path }}</div>
+          <label class="field-label" for="remote-copy-session">目标服务器</label>
+          <select id="remote-copy-session" class="text-input" :value="remoteCopyDestinationSession" :disabled="remoteCopyBusy || remoteCopySessions.length === 0" @change="changeRemoteCopyDestination(($event.target as HTMLSelectElement).value)">
+            <option value="" disabled>{{ remoteCopySessions.length ? '选择已打开的服务器' : '没有其他已打开的服务器' }}</option>
+            <option v-for="item in remoteCopySessions" :key="item.id" :value="item.id">{{ item.title || item.host }} · {{ item.host }}</option>
+          </select>
+          <label class="field-label" for="remote-copy-dir">目标目录</label>
+          <input id="remote-copy-dir" v-model="remoteCopyDestinationDir" class="text-input" placeholder="/var/backup" :disabled="remoteCopyBusy || !remoteCopyDestinationSession" />
+          <label class="check-row"><input v-model="remoteCopyOverwrite" type="checkbox" :disabled="remoteCopyBusy || !remoteCopyDestinationSession" /><span>覆盖同名文件</span></label>
+          <p v-if="remoteCopySessions.length === 0" class="dialog-error">请先打开另一个 SSH 服务器会话。</p>
+          <p v-if="remoteCopyError" class="dialog-error" role="alert">{{ remoteCopyError }}</p>
+        </div>
+        <footer class="card-actions">
+          <button class="btn ghost" type="button" :disabled="remoteCopyBusy" @click="closeRemoteCopyDialog">取消</button>
+          <button class="btn primary" type="submit" :disabled="remoteCopyBusy || !remoteCopyDestinationSession || !remoteCopySource">
+            <LoaderCircle v-if="remoteCopyBusy" class="spin" :size="13" /><ArrowRight v-else :size="13" /><span>{{ remoteCopyBusy ? '正在复制…' : '开始复制' }}</span>
+          </button>
+        </footer>
+      </form>
+    </div>
+
+    <!-- Floating transfer window: it stays visible without consuming the
+         SFTP layout height, so the file-panel edge toggle remains clickable. -->
     <div class="transfers" :class="{ open: transfers.length > 0 || summary !== null }">
       <div class="transfers-head">
         <button class="transfer-open" :class="{ active: transferFilter === 'all' }" :aria-pressed="transferFilter === 'all'" @click="transferFilter = 'all'">
@@ -2305,11 +2432,10 @@ onBeforeUnmount(() => {
         </button>
         <button class="transfer-open" :class="{ active: transferFilter === 'download' }" :aria-pressed="transferFilter === 'download'" @click="transferFilter = 'download'">下载<span class="transfer-count">{{ downloadCount }}</span></button>
         <button class="transfer-open" :class="{ active: transferFilter === 'upload' }" :aria-pressed="transferFilter === 'upload'" @click="transferFilter = 'upload'">上传<span class="transfer-count">{{ uploadCount }}</span></button>
+        <button class="transfer-open" :class="{ active: transferFilter === 'copy' }" :aria-pressed="transferFilter === 'copy'" @click="transferFilter = 'copy'">复制<span class="transfer-count">{{ copyCount }}</span></button>
         <span class="tabs-spacer"></span>
         <span v-if="transferStats.running > 0" class="transfer-running">{{ transferStats.running }} 项进行中</span>
-        <button class="mini icon-only" title="打开传输详情" aria-label="打开传输详情" @click="openTransferDetails">
-          <Maximize2 :size="13" />
-        </button>
+        <button class="mini icon-only" title="打开传输详情" aria-label="打开传输详情" @click="openTransferDetails"><Maximize2 :size="13" /></button>
       </div>
       <div v-if="latestTransfer" class="transfer-compact" :class="{ bad: !!latestTransfer.error }">
         <button class="transfer-preview" title="查看传输详情" @click="openTransferDetails">
@@ -2327,12 +2453,20 @@ onBeforeUnmount(() => {
           </span>
         </button>
         <button v-if="latestTransfer.direction === 'download' && latestTransfer.done && !latestTransfer.error" class="mini icon-only" title="打开下载文件" aria-label="打开下载文件" @click="openDownloadedTransfer(latestTransfer)"><FolderOpen :size="15" /></button>
-        <button class="mini icon-only" title="移除已结束的传输记录" aria-label="移除传输记录" :disabled="!latestTransfer.done && !latestTransfer.error" @click="dropTransfer(latestTransfer.key)"><X :size="13" /></button>
+        <button
+          v-if="!latestTransfer.done && !latestTransfer.error"
+          class="mini icon-only"
+          :class="{ cancelling: latestTransfer.cancelling }"
+          :title="latestTransfer.cancelling ? '正在取消…' : '取消传输'"
+          aria-label="取消传输"
+          :disabled="latestTransfer.cancelling"
+          @click="cancelTransfer(latestTransfer)"
+        ><LoaderCircle v-if="latestTransfer.cancelling" class="spin" :size="13" /><X v-else :size="13" /></button>
+        <button v-else class="mini icon-only" title="移除已结束的传输记录" aria-label="移除传输记录" @click="dropTransfer(latestTransfer.key)"><X :size="13" /></button>
       </div>
-      <div v-else class="transfer-empty">{{ transferFilter === 'all' ? '暂无传输任务，可拖入文件上传' : transferFilter === 'download' ? '暂无下载任务' : '暂无上传任务' }}</div>
+      <div v-else class="transfer-empty">{{ transferFilter === 'all' ? '暂无传输任务，可拖入文件上传' : transferFilter === 'download' ? '暂无下载任务' : transferFilter === 'upload' ? '暂无上传任务' : '暂无跨服务器复制任务' }}</div>
     </div>
 
-    <!-- ================= transfer details ================= -->
     <div v-if="transferDetailsOpen" class="overlay">
       <section class="card transfer-center" role="dialog" aria-modal="true" aria-labelledby="transfer-center-title">
         <header class="transfer-center-head">
@@ -2354,17 +2488,20 @@ onBeforeUnmount(() => {
         <div class="transfer-detail-list">
           <article v-for="row in detailedTransfers" :key="row.key" class="transfer-detail-row" :class="{ bad: !!row.error }">
             <div class="transfer-detail-main">
-              <span class="transfer-direction" :class="row.direction">{{ row.direction === 'download' ? '下载' : '上传' }}</span>
+              <span class="transfer-direction" :class="row.direction">{{ row.direction === 'download' ? '下载' : row.direction === 'copy' ? '复制' : '上传' }}</span>
               <strong :title="row.name">{{ row.name }}</strong>
               <span class="transfer-detail-size">{{ formatBytes(row.current) }} / {{ formatBytes(row.total) }}</span>
               <span class="transfer-detail-state" :class="{ bad: !!row.error, ok: row.done && !row.error }">{{ transferLabel(row) }}</span>
               <button
+                v-if="!row.done && !row.error"
                 class="mini icon-only"
-                title="移除记录"
-                aria-label="移除传输记录"
-                :disabled="!row.done && !row.error"
-                @click="dropTransfer(row.key)"
-              ><X :size="12" /></button>
+                :class="{ cancelling: row.cancelling }"
+                :title="row.cancelling ? '正在取消…' : '取消传输'"
+                aria-label="取消传输"
+                :disabled="row.cancelling"
+                @click="cancelTransfer(row)"
+              ><LoaderCircle v-if="row.cancelling" class="spin" :size="12" /><X v-else :size="12" /></button>
+              <button v-else class="mini icon-only" title="移除记录" aria-label="移除传输记录" @click="dropTransfer(row.key)"><X :size="12" /></button>
             </div>
             <span class="t-bar"><span class="t-fill" :style="{ width: `${percent(row)}%` }"></span></span>
             <div class="transfer-paths">
@@ -2410,7 +2547,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ================= confirm ================= -->
-    <div v-if="confirmBox" class="overlay">
+    <div v-if="confirmBox" class="overlay confirm-overlay">
       <div class="card">
         <div class="card-title">请确认</div>
         <p class="card-text">{{ confirmBox.text }}</p>
@@ -2599,7 +2736,9 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   background: var(--panel);
-  border-left: 1px solid var(--border);
+  /* The App shell owns the panel boundary. Keeping another border here
+     creates a visible duplicate vertical rule beside the splitter. */
+  border-left: 0;
   font-size: 12px;
 }
 
@@ -3508,6 +3647,13 @@ onBeforeUnmount(() => {
   z-index: 80;
 }
 
+/* The dirty-editor confirmation must sit above the editor surface itself.
+   Both overlays live in this component, so equal z-index values let the
+   later editor overlay cover the confirmation and block its buttons. */
+.confirm-overlay {
+  z-index: 120;
+}
+
 .card {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -3580,6 +3726,82 @@ onBeforeUnmount(() => {
 
 .name-dialog-close {
   flex: 0 0 26px;
+}
+
+.remote-copy-dialog {
+  width: min(500px, 92vw);
+  padding: 0;
+  overflow: hidden;
+}
+
+.remote-copy-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 66px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.remote-copy-head > span:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.remote-copy-head strong { color: var(--text); font-size: 14px; }
+.remote-copy-head small { color: var(--muted); font-size: 11px; }
+.remote-copy-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 7px;
+}
+
+.remote-copy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 16px 18px 8px;
+}
+
+.field-label { color: var(--muted-strong); font-size: 11px; }
+.remote-copy-source {
+  min-height: 34px;
+  padding: 8px 10px;
+  overflow: hidden;
+  color: var(--muted-strong);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: Menlo, Monaco, monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.text-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  outline: none;
+}
+.text-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.check-row { display: flex; align-items: center; gap: 7px; margin-top: 5px; color: var(--muted-strong); font-size: 11px; }
+.check-row input { accent-color: var(--accent); }
+.remote-copy-dialog .card-actions { padding: 12px 18px 16px; }
+
+.transfer-direction.copy {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .name-dialog-field {
@@ -4336,5 +4558,46 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.55;
   outline: none;
+}
+
+/* Keep transfer feedback visible as a compact floating window. It overlays
+   only the SFTP content area and never changes the panel's layout height. */
+.transfers {
+  display: none;
+}
+.transfers.open {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 8;
+  display: block;
+  width: min(430px, calc(100% - 24px));
+  min-height: 0;
+  padding: 8px;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  box-shadow: var(--shadow-popover);
+}
+.transfers.open .transfers-head {
+  margin-bottom: 6px;
+}
+.transfers.open .transfer-compact {
+  height: 54px;
+  padding: 6px;
+}
+.transfers.open .transfer-file-icon {
+  height: 32px;
+}
+.transfers.open .transfer-empty {
+  height: 34px;
+}
+@container (max-width: 520px) {
+  .transfers.open {
+    right: 8px;
+    bottom: 8px;
+    width: calc(100% - 16px);
+  }
 }
 </style>

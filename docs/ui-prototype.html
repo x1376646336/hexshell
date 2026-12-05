@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>HexShell 界面方案</title>
+<style>
+  :root {
+    --desk: #1c232c;
+    --bg: #0c1117;
+    --side: #10171f;
+    --chrome: #141c25;
+    --strip: #10161c;
+    --terminal: #080c11;
+    --panel: #121a22;
+    --input: #0c131a;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --text: #e7edf4;
+    --muted: #8b9bab;
+    --faint: #667588;
+    --accent: #3b8cff;
+    --accent-2: #69a7ff;
+    --accent-soft: rgba(59, 140, 255, 0.14);
+    --danger: #ff646d;
+    --danger-soft: rgba(255, 100, 109, 0.12);
+    --ok: #3dcc7a;
+    --ok-soft: rgba(61, 204, 122, 0.12);
+    --warn: #f5c451;
+    --warn-soft: rgba(245, 196, 81, 0.12);
+    --shadow: 0 28px 80px rgba(0, 0, 0, 0.46);
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    --prod: #ff646d;
+    --test: #e2b340;
+    --dev: #3b8cff;
+    --auto: #3dcc7a;
+  }
+  :root[data-theme="light"] {
+    --desk: #d7e0ea;
+    --bg: #f3f6fa;
+    --side: #ffffff;
+    --chrome: #ffffff;
+    --strip: #f7f9fc;
+    --terminal: #fbfcfe;
+    --panel: #ffffff;
+    --input: #ffffff;
+    --line: rgba(22, 40, 70, 0.1);
+    --line-strong: rgba(22, 40, 70, 0.18);
+    --text: #17233a;
+    --muted: #5d7190;
+    --faint: #8aa0b8;
+    --accent: #0866ff;
+    --accent-2: #084dbd;
+    --accent-soft: rgba(8, 102, 255, 0.1);
+    --danger: #d92d20;
+    --danger-soft: rgba(217, 45, 32, 0.08);
+    --ok: #138a55;
+    --ok-soft: rgba(19, 138, 85, 0.1);
+    --warn: #b88200;
+    --warn-soft: rgba(184, 130, 0, 0.12);
+    --shadow: 0 24px 60px rgba(31, 42, 55, 0.16);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: var(--font);
+    background:
+      radial-gradient(900px 420px at 20% -10%, rgba(59, 140, 255, 0.16), transparent 60%),
+      var(--desk);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .stage {
+    min-height: 100%;
+    display: grid;
+    grid-template-rows: auto minmax(640px, 1fr);
+    gap: 16px;
+    padding: 22px 28px 28px;
+  }
+  .stage-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    color: var(--text);
+  }
+  .stage-head h1 { margin: 0; font-size: 18px; letter-spacing: 0; }
+  .stage-head p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .stage-actions { display: flex; gap: 8px; }
+  .ghost, .primary, .danger-btn, .text-btn {
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    color: var(--text);
+    height: 30px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .ghost:hover, .text-btn:hover { background: rgba(127, 150, 180, 0.12); }
+  .primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  .primary:hover { filter: brightness(1.06); }
+  .danger-btn {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff;
+    font-weight: 600;
+  }
+  .text-btn { border-color: transparent; color: var(--muted); height: 26px; padding: 0 8px; }
+  .window {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .titlebar {
+    height: 40px;
+    flex: 0 0 40px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 10px 0 12px;
+    background: var(--chrome);
+    border-bottom: 1px solid var(--line);
+  }
+  .traffic { display: flex; gap: 6px; width: 52px; flex: 0 0 52px; }
+  .traffic i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .traffic i:nth-child(1) { background: #ff5f57; }
+  .traffic i:nth-child(2) { background: #febc2e; }
+  .traffic i:nth-child(3) { background: #28c840; }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 118px;
+    flex: 0 0 118px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .brand svg { display: block; }
+  .tabs { display: flex; align-items: flex-end; gap: 4px; min-width: 0; height: 100%; padding-top: 8px; }
+  .tab {
+    max-width: 196px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 8px 0 10px;
+    border: 1px solid transparent;
+    border-bottom: 0;
+    border-radius: 8px 8px 0 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .tab strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab.active {
+    background: var(--strip);
+    border-color: var(--line);
+    color: var(--text);
+  }
+  .tab .x {
+    width: 16px; height: 16px; border: 0; background: transparent; color: var(--faint);
+    border-radius: 4px; display: grid; place-items: center; padding: 0;
+  }
+  .tab .x:hover { background: rgba(127,150,180,.16); color: var(--text); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--ok); box-shadow: 0 0 0 3px rgba(61,204,122,.12); }
+  .dot.wait { background: var(--warn); box-shadow: none; }
+  .dot.bad { background: var(--danger); box-shadow: none; }
+  .title-spacer { flex: 1; }
+  .icon-btn {
+    width: 28px; height: 28px; border: 0; border-radius: 6px;
+    background: transparent; color: var(--muted); display: grid; place-items: center; padding: 0;
+  }
+  .icon-btn:hover, .icon-btn.on { background: rgba(127,150,180,.14); color: var(--text); }
+  .shell { min-height: 0; flex: 1; display: flex; }
+  .side {
+    width: 252px; flex: 0 0 252px; min-height: 0;
+    display: flex; flex-direction: column; gap: 8px;
+    background: var(--side); border-right: 1px solid var(--line);
+    padding: 10px 10px 8px;
+  }
+  .side.collapsed { width: 56px; flex-basis: 56px; padding-inline: 8px; }
+  .side.collapsed .search, .side.collapsed .side-tools span,
+  .side.collapsed .group-head span, .side.collapsed .asset-copy,
+  .side.collapsed .asset-actions, .side.collapsed .side-foot span { display: none; }
+  .search {
+    height: 32px; display: flex; align-items: center; gap: 6px;
+    padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--input); color: var(--faint);
+  }
+  .search input {
+    flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--text); font-size: 12px;
+  }
+  .search kbd {
+    font-family: var(--font); font-size: 10px; color: var(--faint);
+    border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px;
+  }
+  .side-tools { display: flex; gap: 4px; }
+  .side-tools button, .side-foot button {
+    height: 28px; border: 1px solid var(--line); background: transparent; color: var(--muted);
+    border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 12px;
+  }
+  .side-tools button { flex: 1; }
+  .side-tools button.accent { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .side-tools button:hover { border-color: var(--line-strong); color: var(--text); }
+  .list { min-height: 0; flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+  .group-head, .asset {
+    width: 100%; border: 0; background: transparent; text-align: left; color: inherit;
+  }
+  .asset { cursor: pointer; }
+  .group-head {
+    height: 26px; display: flex; align-items: center; gap: 6px;
+    color: var(--faint); font-size: 11px; font-weight: 650; letter-spacing: 0.02em; padding: 0 4px;
+  }
+  .asset {
+    min-height: 42px; display: grid; grid-template-columns: 3px 1fr auto; gap: 8px;
+    align-items: center; padding: 5px 6px 5px 0; border-radius: 7px; position: relative;
+  }
+  .asset:hover { background: rgba(127,150,180,.08); }
+  .asset.selected { background: rgba(127,150,180,.12); }
+  .stripe { width: 3px; height: 26px; border-radius: 2px; }
+  .asset-copy { min-width: 0; }
+  .asset-copy b, .asset-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .asset-copy b { font-size: 12.5px; font-weight: 600; }
+  .asset-copy small { margin-top: 1px; color: var(--faint); font-size: 11px; }
+  .live {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 4px;
+  }
+  .asset-actions {
+    display: none; position: absolute; right: 4px; gap: 2px;
+    background: var(--side); padding-left: 6px;
+  }
+  .asset:hover .asset-actions, .asset:focus-within .asset-actions { display: flex; }
+  .asset-actions button {
+    width: 22px; height: 22px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); padding: 0;
+  }
+  .asset-actions button:hover { background: rgba(127,150,180,.16); color: var(--text); }
+  .side-foot {
+    display: flex; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px;
+  }
+  .side-foot button { flex: 1; height: 26px; }
+  .center { min-width: 0; flex: 1; display: flex; flex-direction: column; background: var(--terminal); }
+  .context {
+    height: 36px; flex: 0 0 36px; display: flex; align-items: center; gap: 10px;
+    padding: 0 8px 0 12px; background: var(--strip); border-bottom: 1px solid var(--line);
+    border-left: 2px solid var(--dev); overflow: hidden;
+  }
+  .context.prod { border-left-color: var(--prod); background: linear-gradient(90deg, rgba(255,100,109,.10), var(--strip) 220px); }
+  .context.test { border-left-color: var(--test); }
+  .context.auto { border-left-color: var(--auto); }
+  .who { min-width: 0; display: flex; align-items: baseline; gap: 8px; flex: 0 1 auto; }
+  .who b, #ctxHost { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who b { font-size: 12.5px; font-weight: 650; }
+  .who span, .cwd { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+  .cwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .env-chip {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
+    border-radius: 4px; padding: 1px 5px; color: var(--dev); background: var(--accent-soft);
+  }
+  .context.prod .env-chip { color: var(--danger); background: var(--danger-soft); }
+  .context.test .env-chip { color: #9a6b00; background: var(--warn-soft); }
+  .context.auto .env-chip { color: var(--ok); background: var(--ok-soft); }
+  .tools { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+  .tool {
+    height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+    display: inline-flex; align-items: center; gap: 5px; padding: 0 7px; font-size: 12px;
+  }
+  .tool:hover, .tool.on { background: rgba(127,150,180,.14); color: var(--text); }
+  .tool.rec.on { color: var(--danger); }
+  .tool .pulse { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .tool.rec.on .pulse { background: var(--danger); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .term-wrap { min-height: 0; flex: 1; position: relative; display: flex; }
+  .term {
+    flex: 1; min-width: 0; margin: 0; padding: 14px 16px 18px;
+    overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
+    color: #c9d4e0; white-space: pre-wrap;
+  }
+  :root[data-theme="light"] .term { color: #243044; }
+  .c-dim { color: #7d8b9c; }
+  .c-info { color: #7dcea0; }
+  .c-warn { color: #f5c451; }
+  .c-err { color: #ff8b93; font-weight: 650; }
+  .c-path { color: #7ec8ff; }
+  .c-prompt { color: #8fd0ff; }
+  .cursor {
+    display: inline-block; width: 7px; height: 13px; background: #ffb357; vertical-align: -2px;
+    animation: blink 1.05s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  .welcome {
+    flex: 1; display: flex; align-items: center; justify-content: center; padding: 28px;
+  }
+  .welcome-card { width: min(560px, 100%); }
+  .welcome-card h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: 0; }
+  .welcome-card > p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+  .recent { display: flex; flex-direction: column; gap: 6px; }
+  .recent button {
+    display: grid; grid-template-columns: 3px 1fr auto; gap: 12px; align-items: center;
+    text-align: left; border: 1px solid var(--line); background: rgba(127,150,180,.04);
+    border-radius: 8px; padding: 10px 12px 10px 0; color: inherit;
+  }
+  .recent button:hover { border-color: var(--line-strong); background: rgba(127,150,180,.1); }
+  .recent b { display: block; font-size: 13px; }
+  .recent small { color: var(--muted); font-size: 12px; }
+  .recent em { font-style: normal; color: var(--faint); font-size: 11px; }
+  .welcome-actions { display: flex; gap: 8px; margin-top: 16px; }
+  .trust { margin-top: 18px; color: var(--faint); font-size: 12px; }
+  .status {
+    height: 28px; flex: 0 0 28px; display: flex; align-items: center; gap: 14px;
+    padding: 0 12px; border-top: 1px solid var(--line); background: #0c1218;
+    color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums;
+  }
+  :root[data-theme="light"] .status { background: #f4f7fb; }
+  .status button {
+    border: 0; background: transparent; color: inherit; padding: 0; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px;
+  }
+  .status button:hover { color: var(--text); }
+  .status .bad { color: var(--danger); font-weight: 650; }
+  .status .warn { color: var(--warn); font-weight: 650; }
+  .status .spacer { flex: 1; }
+  .sftp {
+    width: 392px; flex: 0 0 392px; min-height: 0;
+    display: flex; flex-direction: column;
+    background: var(--panel); border-left: 1px solid var(--line);
+  }
+  .sftp-head, .sftp-path, .sftp-tools, .crumb {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .sftp-head { height: 36px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); }
+  .seg { display: flex; gap: 2px; background: rgba(127,150,180,.08); border-radius: 7px; padding: 2px; }
+  .seg button {
+    height: 24px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 12px; padding: 0 8px;
+  }
+  .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+  .sftp-head .count { margin-left: auto; color: var(--faint); font-size: 11px; }
+  .sftp-path { padding: 8px 10px 0; }
+  .crumb {
+    flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 6px;
+    border: 1px solid transparent; color: var(--muted); font-family: var(--mono); font-size: 12px; background: transparent;
+  }
+  .crumb:hover { border-color: var(--line); }
+  .crumb b { color: var(--text); font-weight: 600; }
+  .path-input {
+    flex: 1; height: 28px; border: 1px solid var(--accent); border-radius: 6px;
+    background: var(--input); color: var(--text); padding: 0 8px; font-family: var(--mono); font-size: 12px;
+  }
+  .sftp-tools { padding: 6px 10px 8px; color: var(--faint); font-size: 11px; }
+  .sftp-tools .text-btn { margin-right: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th {
+    text-align: left; font-weight: 550; color: var(--faint); font-size: 11px;
+    padding: 4px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel);
+  }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: rgba(127,150,180,.06); }
+  tr.row.selected td { background: var(--accent-soft); }
+  .name-cell { display: flex; align-items: center; gap: 6px; max-width: 210px; }
+  .name-cell span { overflow: hidden; text-overflow: ellipsis; }
+  .tag {
+    font-size: 10px; color: var(--ok); background: var(--ok-soft); border-radius: 4px; padding: 1px 4px; font-weight: 650;
+  }
+  .files { min-height: 0; flex: 1; overflow: auto; }
+  .sftp-foot {
+    height: 36px; display: flex; align-items: center; gap: 6px;
+    padding: 0 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px;
+  }
+  .popover, .modal-back, .drawer, .toast {
+    position: absolute;
+  }
+  .window { position: relative; }
+  .popover {
+    z-index: 5; min-width: 220px; padding: 6px;
+    background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.28);
+  }
+  .popover button, .menu button {
+    width: 100%; text-align: left; border: 0; background: transparent; color: var(--text);
+    border-radius: 6px; padding: 7px 8px; font-size: 12px; display: flex; justify-content: space-between; gap: 12px;
+  }
+  .popover button:hover, .menu button:hover { background: rgba(127,150,180,.1); }
+  .popover small, .menu small { color: var(--faint); }
+  .popover header, .menu header {
+    display: flex; gap: 6px; align-items: center; padding: 4px 4px 8px;
+  }
+  .popover header input, .menu header input {
+    flex: 1; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: var(--input); padding: 0 8px; font-size: 12px;
+  }
+  .stats-pop { width: 300px; padding: 10px 12px 12px; }
+  .stats-pop h3 { margin: 0 0 8px; font-size: 12px; }
+  .meter { height: 4px; border-radius: 99px; background: rgba(127,150,180,.16); overflow: hidden; margin: 4px 0 10px; }
+  .meter i { display: block; height: 100%; background: var(--accent); }
+  .meter.warn i { background: var(--warn); }
+  .meter.bad i { background: var(--danger); }
+  .stat-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .modal-back {
+    inset: 0; z-index: 8; background: rgba(6, 10, 14, .62);
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  .modal {
+    width: min(760px, 100%); max-height: min(640px, 100%);
+    display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--line-strong); border-radius: 12px;
+    box-shadow: var(--shadow);
+  }
+  .modal.narrow { width: min(480px, 100%); }
+  .modal-head, .modal-foot {
+    display: flex; align-items: center; gap: 8px; padding: 14px 16px;
+  }
+  .modal-head { border-bottom: 1px solid var(--line); }
+  .modal-head h2 { margin: 0; font-size: 15px; }
+  .modal-head p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+  .modal-body { min-height: 0; flex: 1; display: flex; }
+  .nav {
+    width: 132px; flex: 0 0 132px; padding: 10px; border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .nav button {
+    text-align: left; border: 0; background: transparent; color: var(--muted);
+    border-radius: 6px; height: 30px; padding: 0 8px; font-size: 12px;
+  }
+  .nav button.on { background: var(--accent-soft); color: var(--accent-2); font-weight: 650; }
+  .form { flex: 1; padding: 16px 18px; overflow: auto; }
+  .grid { display: grid; grid-template-columns: 1.4fr .6fr; gap: 12px 14px; }
+  label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+  label.full { grid-column: 1 / -1; }
+  input[type="text"], input[type="password"], select, textarea {
+    height: 32px; border: 1px solid var(--line-strong); border-radius: 6px;
+    background: var(--input); padding: 0 8px; font-size: 13px;
+  }
+  textarea { height: 68px; padding: 8px; resize: vertical; }
+  .hint { margin: 6px 0 0; color: var(--faint); font-size: 11px; }
+  .chips { display: flex; gap: 6px; }
+  .chips button {
+    height: 28px; border: 1px solid var(--line); background: transparent; border-radius: 6px; padding: 0 10px; font-size: 12px; color: var(--muted);
+  }
+  .chips button.on { border-color: currentColor; }
+  .chips button[data-env="prod"].on { color: var(--danger); background: var(--danger-soft); }
+  .chips button[data-env="test"].on { color: #9a6b00; background: var(--warn-soft); }
+  .chips button[data-env="dev"].on { color: var(--accent-2); background: var(--accent-soft); }
+  .chips button[data-env="auto"].on { color: var(--ok); background: var(--ok-soft); }
+  .test-result {
+    margin-top: 12px; padding: 8px 10px; border-radius: 6px; font-size: 12px;
+    background: var(--ok-soft); color: var(--ok);
+  }
+  .modal-foot { border-top: 1px solid var(--line); justify-content: space-between; }
+  .modal-foot .right { display: flex; gap: 8px; }
+  .jar {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    border: 1px solid var(--line); background: transparent; border-radius: 8px;
+    padding: 8px 10px; margin-bottom: 6px; text-align: left;
+  }
+  .jar.on { border-color: var(--accent); background: var(--accent-soft); }
+  .jar b { font-size: 12.5px; }
+  .jar small { display: block; color: var(--faint); font-size: 11px; }
+  .warn-banner {
+    margin-top: 10px; padding: 8px 10px; border-radius: 6px;
+    background: var(--warn-soft); color: #9a6b00; font-size: 12px;
+  }
+  :root:not([data-theme="light"]) .warn-banner { color: #e8c98a; }
+  .toast {
+    left: 50%; bottom: 42px; transform: translateX(-50%);
+    background: var(--panel); border: 1px solid var(--line-strong); color: var(--text);
+    border-radius: 8px; padding: 8px 12px; font-size: 12px; z-index: 9;
+    box-shadow: var(--shadow);
+  }
+  .notes {
+    position: fixed; top: 18px; right: 18px; bottom: 18px; width: min(360px, calc(100vw - 36px));
+    overflow: auto; background: var(--panel); color: var(--text);
+    border: 1px solid var(--line-strong); border-radius: 12px; padding: 16px 16px 24px;
+    box-shadow: var(--shadow); z-index: 20;
+  }
+  .notes h2 { margin: 0 0 8px; font-size: 15px; }
+  .notes h3 { margin: 16px 0 6px; font-size: 13px; }
+  .notes p, .notes li { font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+  .notes ul { margin: 0; padding-left: 18px; }
+  .hidden { display: none !important; }
+  @media (max-width: 980px) {
+    .stage { padding: 12px; }
+    .sftp { width: 300px; flex-basis: 300px; }
+    .side { width: 220px; flex-basis: 220px; }
+  }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <header class="stage-head">
+      <div>
+        <h1>HexShell 界面方案</h1>
+        <p>可点击原型。终端占主舞台，文件和监控按需出现，机器身份始终可见。</p>
+      </div>
+      <div class="stage-actions">
+        <button class="ghost" id="themeBtn" type="button">浅色</button>
+        <button class="ghost" id="notesBtn" type="button">设计说明</button>
+      </div>
+    </header>
+
+    <div class="window" id="window">
+      <header class="titlebar">
+        <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="brand" title="HexShell">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <polygon points="8,1.2 14,4.6 14,11.4 8,14.8 2,11.4 2,4.6" fill="#16325c" stroke="#8fc6ff" stroke-width="1"/>
+            <path d="M5 6.2 L7.3 8 L5 9.8" fill="none" stroke="#eaf3ff" stroke-width="1.2" stroke-linecap="round"/>
+            <rect x="8" y="9.1" width="2.4" height="0.9" rx="0.4" fill="#eaf3ff"/>
+          </svg>
+          HexShell
+        </div>
+        <div class="tabs" id="tabStrip"></div>
+        <div class="title-spacer"></div>
+        <button class="icon-btn" id="settingsBtn" title="设置" aria-label="设置">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.6.9 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </button>
+      </header>
+
+      <div class="shell">
+        <aside class="side" id="side">
+          <label class="search">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3-3"/></svg>
+            <input id="search" placeholder="搜索连接 / 主机 / IP" aria-label="搜索连接" />
+            <kbd>⌘K</kbd>
+          </label>
+          <div class="side-tools">
+            <button class="accent" id="newBtn" title="新建连接" type="button">+</button>
+            <button id="folderBtn" title="新建分类" type="button">分类</button>
+            <button id="importBtn" title="导入" type="button">导入</button>
+            <button id="moreSideBtn" title="导出、批量" type="button">···</button>
+          </div>
+          <div class="list" id="assetList"></div>
+          <footer class="side-foot">
+            <button type="button" id="fpBtn">指纹</button>
+            <button type="button" id="collapseBtn">收起</button>
+          </footer>
+        </aside>
+
+        <section class="center">
+          <div class="context hidden" id="context">
+            <div class="who">
+              <b id="ctxName">开发 · 本地沙箱</b>
+              <span class="env-chip" id="ctxEnv">开发</span>
+              <span id="ctxHost">demo@127.0.0.1:2222</span>
+            </div>
+            <div class="cwd" id="ctxCwd">/opt/hexdemo</div>
+            <div class="tools">
+              <button class="tool" id="sftpBtn" type="button">文件</button>
+              <button class="tool" id="uploadBtn" type="button">上传</button>
+              <button class="tool" id="quickBtn" type="button" data-popover-trigger="quick">命令</button>
+              <button class="tool" id="historyBtn" type="button" data-popover-trigger="history">历史</button>
+              <button class="tool" id="castBtn" type="button">广播</button>
+              <button class="tool rec" id="recBtn" type="button"><i class="pulse"></i><span>录制</span></button>
+              <button class="tool" id="moreBtn" type="button" data-popover-trigger="more">更多</button>
+            </div>
+          </div>
+          <div class="term-wrap">
+            <div class="welcome" id="welcome">
+              <div class="welcome-card">
+                <h2>连接一台机器</h2>
+                <p>选最近用过的连接，或新建一台。密码只进钥匙串。</p>
+                <div class="recent" id="recent"></div>
+                <div class="welcome-actions">
+                  <button class="primary" id="welcomeNew" type="button">新建连接</button>
+                  <button class="ghost" id="welcomeImport" type="button">从 SSH config 导入</button>
+                </div>
+                <div class="trust">本地存储 · 钥匙串保护 · 不监听端口</div>
+              </div>
+            </div>
+            <pre class="term hidden" id="term"></pre>
+          </div>
+          <footer class="status hidden" id="status"></footer>
+        </section>
+
+        <aside class="sftp hidden" id="sftp">
+          <div class="sftp-head">
+            <div class="seg">
+              <button class="on" type="button" data-sftp-tab="files">文件</button>
+              <button type="button" data-sftp-tab="history">传输历史</button>
+            </div>
+            <span class="count" id="fileCount">8 项</span>
+            <button class="icon-btn" id="sftpClose" title="收起文件栏" type="button">×</button>
+          </div>
+          <div id="filePane">
+            <div class="sftp-path">
+              <button class="text-btn" id="upBtn" type="button">上级</button>
+              <button class="crumb" id="crumb" type="button"></button>
+              <button class="text-btn" id="refreshBtn" type="button">刷新</button>
+            </div>
+            <div class="sftp-tools">
+              <button class="text-btn" type="button" id="upFileBtn">上传</button>
+              <button class="text-btn" type="button" id="mkdirBtn">新建目录</button>
+              <span id="linkNote">路径跟随终端</span>
+              <span style="flex:1"></span>
+              <span id="selectNote">未选择</span>
+            </div>
+            <div class="files">
+              <table>
+                <thead><tr><th>名称</th><th style="width:72px">大小</th><th style="width:108px">修改时间</th></tr></thead>
+                <tbody id="fileBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="files hidden" id="transferPane" style="padding:12px;color:var(--muted);font-size:12px">
+            今天 11:06 · 上传 hex-demo-1.5.0.jar · 2.6 MB · 完成<br><br>
+            今天 10:41 · 下载 app.log · 840 KB · 完成
+          </div>
+          <div class="sftp-foot" id="sftpFoot">选中文件后，下载、权限和部署出现在这里。</div>
+        </aside>
+      </div>
+
+      <div class="popover hidden" id="quickPop" data-popover style="top:78px;right:168px">
+        <header><input id="quickSearch" placeholder="搜索命令" /></header>
+        <button type="button" data-cmd="jps -l">查看 Java 进程<small>jps -l</small></button>
+        <button type="button" data-cmd="tail -n 200 logs/app.log">跟踪应用日志<small>tail -n 200 logs/app.log</small></button>
+        <button type="button" data-cmd="param">重启服务<small>1 参数</small></button>
+      </div>
+      <div class="popover hidden" id="historyPop" data-popover style="top:78px;right:96px;width:280px">
+        <header><input id="histSearch" placeholder="过滤当前连接的命令" /></header>
+        <div class="menu" id="histList"></div>
+        <p class="hint" style="padding:4px 8px 6px">Enter 只回填到输入行，不会直接执行。</p>
+      </div>
+      <div class="popover hidden" id="morePop" data-popover style="top:78px;right:18px">
+        <button type="button" id="splitBtn">垂直分屏<small>⌘D</small></button>
+        <button type="button" id="copySessBtn">复制会话</button>
+        <button type="button" id="pureBtn">纯终端模式</button>
+        <button type="button" id="tunnelBtn">隧道</button>
+      </div>
+      <div class="popover stats-pop hidden" id="statsPop" data-popover style="right:250px;bottom:36px">
+        <h3 id="statsTitle">开发 · 本地沙箱</h3>
+        <div class="stat-row"><span>CPU · 4 核</span><b id="cpuLabel">8%</b></div>
+        <div class="meter"><i id="cpuMeter" style="width:8%"></i></div>
+        <div class="stat-row"><span>内存</span><b>1.8 GB / 8 GB</b></div>
+        <div class="meter"><i style="width:22%"></i></div>
+        <div class="stat-row"><span>磁盘可用</span><b id="diskLabel">30%</b></div>
+        <div class="meter" id="diskMeter"><i style="width:70%"></i></div>
+        <div class="stat-row"><span>运行</span><b>12 天 04:18</b></div>
+      </div>
+
+      <div class="modal-back hidden" id="editor">
+        <div class="modal" role="dialog" aria-labelledby="editorTitle">
+          <div class="modal-head">
+            <div style="flex:1"><h2 id="editorTitle">新建连接</h2><p>先填能连上的四项。隧道、代理和高级项在左侧。</p></div>
+            <button class="icon-btn" data-close="editor" type="button">×</button>
+          </div>
+          <div class="modal-body">
+            <nav class="nav" id="editorNav">
+              <button class="on" type="button" data-editor="basic">标准</button>
+              <button type="button" data-editor="tunnel">隧道</button>
+              <button type="button" data-editor="proxy">代理</button>
+              <button type="button" data-editor="env">环境变量</button>
+              <button type="button" data-editor="adv">高级</button>
+            </nav>
+            <div class="form">
+              <div id="editorBasic">
+                <div class="grid">
+                  <label>名称<input type="text" value="生产 · 支付服务" /></label>
+                  <label>端口<input type="text" value="22" /></label>
+                  <label>主机<input type="text" value="10.20.30.150" /></label>
+                  <label>用户名<input type="text" value="ops" /></label>
+                  <label class="full">认证方式
+                    <select><option>密码</option><option>私钥</option><option>私钥 + 口令</option><option>ssh-agent</option><option>不验证</option></select>
+                  </label>
+                  <label class="full">密码<input type="password" value="secret" /></label>
+                </div>
+                <p class="hint">密码写入 macOS 钥匙串，配置文件里没有明文。</p>
+                <label style="margin-top:14px">环境
+                  <span class="chips" id="envChips">
+                    <button type="button" data-env="prod" class="on">生产</button>
+                    <button type="button" data-env="test">测试</button>
+                    <button type="button" data-env="dev">开发</button>
+                    <button type="button" data-env="auto">自动</button>
+                  </span>
+                </label>
+                <label style="margin-top:12px">所属分类
+                  <select><option>生产环境</option><option>测试环境</option><option>开发环境</option></select>
+                </label>
+                <div class="test-result hidden" id="testResult">指纹已记录。可以保存，不会因此打开终端。</div>
+              </div>
+              <div id="editorTunnel" class="hidden">
+                <p class="hint" style="margin-top:0">会话建立时按勾选自动拉起。每条隧道独立禁用。</p>
+                <div class="jar"><div><b>本地转发 · 3306 → 10.0.0.8:3306</b><small>自动启动 · 绑定 127.0.0.1</small></div></div>
+                <button class="ghost" type="button">添加隧道</button>
+              </div>
+              <div id="editorOther" class="hidden">
+                <p class="hint" style="margin-top:0">代理支持 HTTP / HTTPS / SOCKS5 / SSH 跳板。跳板机认证独立配置。这里只示意信息架构，不展开全部字段。</p>
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="ghost" id="testBtn" type="button">测试连接</button>
+            <div class="right">
+              <button class="ghost" data-close="editor" type="button">取消</button>
+              <button class="primary" id="saveBtn" type="button">保存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-back hidden" id="paramDlg">
+        <div class="modal narrow" role="dialog" aria-labelledby="paramTitle">
+          <div class="modal-head">
+            <div style="flex:1"><h2 id="paramTitle">重启服务</h2><p>systemctl restart {{服务名}}</p></div>
+            <button class="icon-btn" data-close="paramDlg" type="button">×</button>
+          </div>
+          <div class="form">
+            <label>服务名<input id="paramInput" type="text" value="hex-demo" /></label>
+            <p class="hint">历史参数：hex-demo、nginx</p>
+            <p class="hint" id="paramPreview">将执行：systemctl restart hex-demo</p>
+          </div>
+          <div class="modal-foot">
+            <span class="hint">Enter 确认 · Esc 取消</span>
+            <div class="right">
+              <button class="ghost" data-close="paramDlg" type="button">取消</button>
+              <button class="primary" id="paramOk" type="button">执行</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-back hidden" id="deployDlg">
+        <div class="modal narrow" role="dialog" aria-labelledby="deployTitle">
+          <div class="modal-head">
+            <div style="flex:1"><h2 id="deployTitle">部署 Jar</h2><p id="deployHost">127.0.0.1 · /opt/hexdemo</p></div>
+            <button class="icon-btn" data-close="deployDlg" type="button">×</button>
+          </div>
+          <div class="form">
+            <button class="jar on" type="button"><div><b>hex-demo-1.5.0.jar</b><small>2.6 MB · 今天 17:05 · 当前未运行</small></div></button>
+            <button class="jar" type="button"><div><b>hex-demo-1.4.2.jar</b><small>1.2 MB · 运行中 · PID 5695</small></div><span class="tag">运行中</span></button>
+            <div class="warn-banner">继续将先向 1 个进程发送 SIGTERM，等待最多 20 秒后强制结束，再启动新进程。只动这个目录里的进程。</div>
+          </div>
+          <div class="modal-foot">
+            <button class="ghost" data-close="deployDlg" type="button">取消</button>
+            <button class="danger-btn" id="deployGo" type="button">重启并部署</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toast hidden" id="toast"></div>
+    </div>
+  </div>
+
+  <aside class="notes hidden" id="notes">
+    <h2>这版在解决什么</h2>
+    <p>功能已经齐。界面要让「我在哪台机器、当前目录是什么、下一步干什么」在一眼之内完成。</p>
+    <h3>布局</h3>
+    <ul>
+      <li>标题栏只留标签和设置。广播、上传、文件、命令、历史、录制跟会话走，并带文字。</li>
+      <li>监控不再占 64px 竖轨。收成终端底栏一行，点击才展开曲线。</li>
+      <li>侧栏去掉大品牌和 known_hosts 路径。搜索和最近连接上移。</li>
+      <li>文件栏默认三列：名称、大小、修改时间。权限留在悬停和底栏。</li>
+    </ul>
+    <h3>身份</h3>
+    <ul>
+      <li>环境只编码一次：左侧 3px 色条。生产红、测试黄、开发蓝、自动绿。</li>
+      <li>连上之后，上下文条用同一条颜色。生产会话整条带红，减少敲错机器。</li>
+      <li>底栏指标平时用次要色。磁盘或 CPU 过线才变黄或红。</li>
+    </ul>
+    <h3>欢迎页和编辑器</h3>
+    <ul>
+      <li>没有会话时，主操作是最近连接，不是功能介绍卡片。</li>
+      <li>新建连接第一屏只放名称、主机、端口、用户、认证。环境用分段按钮。</li>
+    </ul>
+    <h3>建议落地顺序</h3>
+    <ul>
+      <li>会话上下文条，把标题栏图标挪下来。</li>
+      <li>监控轨改成状态行。</li>
+      <li>侧栏行和文件栏列宽。</li>
+    </ul>
+  </aside>
+
+<script>
+const assets = [
+  { id: "order-01", name: "生产 · 订单服务 01", user: "ops", host: "10.20.30.101", port: 22, env: "prod", group: "生产环境", quick: true, disk: 91, cpu: 64, cwd: "/var/log", prompt: "ops@order-01:/var/log$ ", log: "disk" },
+  { id: "order-02", name: "生产 · 订单服务 02", user: "ops", host: "10.20.30.102", port: 22, env: "prod", group: "生产环境", disk: 41, cpu: 12, cwd: "/opt/order", prompt: "ops@order-02:/opt/order$ ", log: "idle" },
+  { id: "gateway", name: "生产 · 网关节点", user: "ops", host: "10.20.30.110", port: 22, env: "prod", group: "生产环境", disk: 55, cpu: 21, cwd: "/etc/nginx", prompt: "ops@gateway:/etc/nginx$ ", log: "idle" },
+  { id: "jump", name: "跳板机 · 内网入口", user: "jump", host: "10.20.30.9", port: 22, env: "auto", group: "生产环境", disk: 22, cpu: 4, cwd: "~", prompt: "jump@bastion:~$ ", log: "idle" },
+  { id: "test", name: "测试 · 联调环境", user: "deploy", host: "10.20.31.20", port: 22, env: "test", group: "测试环境", disk: 48, cpu: 9, cwd: "/home/deploy", prompt: "deploy@staging:/home/deploy$ ", log: "idle" },
+  { id: "dev", name: "开发 · 本地沙箱", user: "demo", host: "127.0.0.1", port: 2222, env: "dev", group: "开发环境", quick: true, disk: 70, cpu: 8, cwd: "/opt/hexdemo", prompt: "demo@hex-dev:/opt/hexdemo$ ", log: "app" }
+];
+const envName = { prod: "生产", test: "测试", dev: "开发", auto: "自动" };
+const files = [
+  { name: "backup", kind: "dir", size: "—", time: "10-19 10:30" },
+  { name: "config", kind: "dir", size: "—", time: "10-19 10:30" },
+  { name: "logs", kind: "dir", size: "—", time: "10-19 10:30" },
+  { name: "hex-demo-1.5.0.jar", kind: "jar", size: "2.6 MB", time: "今天 17:05", deploy: true },
+  { name: "hex-demo-1.4.2.jar", kind: "jar", size: "1.2 MB", time: "10-19 04:45", running: true },
+  { name: "start.sh", kind: "file", size: "296 B", time: "10-19 10:30" }
+];
+const history = ["tail -n 16 logs/hex-demo.log", "ls -lh", "jps -l", "systemctl status hex-demo"];
+const logs = {
+  app: `<span class="c-dim">2026-10-19 11:07:30.691</span> <span class="c-info">INFO</span>  274 --- [nio-8080-exec-7] c.h.controller.Heartbeat
+<span class="c-dim">2026-10-19 11:07:42.700</span> <span class="c-info">INFO</span>  275 --- [nio-8080-exec-8] c.h.controller.Heartbeat
+<span class="c-dim">2026-10-19 11:08:06.718</span> <span class="c-warn">WARN</span>  276 --- [nio-8080-exec-1] c.h.controller.Heartbeat  <span class="c-warn">queue delay 840ms</span>
+<span class="c-dim">2026-10-19 11:08:18.723</span> <span class="c-err">ERROR</span> 277 --- [nio-8080-exec-2] c.h.controller.Heartbeat
+<span class="c-err">java.lang.IllegalStateException: downstream timeout</span>
+<span class="c-dim">        at</span> <span class="c-path">c.h.controller.Heartbeat.ping(Heartbeat.java:94)</span>
+<span class="c-dim">2026-10-19 11:08:30.731</span> <span class="c-info">INFO</span>  279 --- [nio-8080-exec-4] c.h.controller.Heartbeat  recovered`,
+  disk: `<span class="c-warn">/dev/vda1  40G  36G  3.6G  91% /</span>
+<span class="c-dim">日志目录 /var/log 占用 11G。部署前先确认磁盘。</span>`,
+  idle: `<span class="c-dim">上次登录：今天 09:12</span>`
+};
+
+const state = {
+  sessionId: null,
+  sftp: false,
+  selectedFile: "",
+  recording: false,
+  broadcast: false,
+  collapsed: false,
+  editorTab: "basic"
+};
+
+const $ = (id) => document.getElementById(id);
+function assetById(id) { return assets.find((item) => item.id === id); }
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add("hidden"), 2200);
+}
+function closePopovers() {
+  document.querySelectorAll("[data-popover]").forEach((el) => el.classList.add("hidden"));
+}
+function openPopover(id) {
+  const el = $(id);
+  const willOpen = el.classList.contains("hidden");
+  closePopovers();
+  el.classList.toggle("hidden", !willOpen);
+}
+
+function renderTabs() {
+  const strip = $("tabStrip");
+  const asset = assetById(state.sessionId);
+  if (!asset) {
+    strip.innerHTML = `<span style="color:var(--faint);font-size:12px;padding:8px">未打开会话</span>`;
+    return;
+  }
+  strip.innerHTML = `
+    <div class="tab active" role="tab" aria-selected="true">
+      <i class="dot"></i><strong>${asset.name}</strong>
+      <button class="x" id="closeTab" title="关闭会话" type="button">×</button>
+    </div>
+    <button class="icon-btn" id="addTab" title="新建连接" type="button">+</button>`;
+  $("closeTab").onclick = () => openSession(null);
+  $("addTab").onclick = () => show("editor");
+}
+
+function renderAssets() {
+  const q = $("search").value.trim().toLowerCase();
+  const matched = assets.filter((item) => `${item.name} ${item.user} ${item.host}`.toLowerCase().includes(q));
+  const groups = [];
+  const quick = matched.filter((item) => item.quick);
+  if (quick.length) groups.push(["快速连接", quick]);
+  for (const title of ["生产环境", "测试环境", "开发环境"]) {
+    const rows = matched.filter((item) => item.group === title);
+    if (rows.length) groups.push([title, rows]);
+  }
+  $("assetList").innerHTML = groups.map(([title, rows]) => `
+    <div class="group-head"><span>${title}</span><span>${rows.length}</span></div>
+    ${rows.map((item) => `
+      <div class="asset ${item.id === state.sessionId ? "selected" : ""}" role="button" tabindex="0" data-open="${item.id}">
+        <i class="stripe" style="background:var(--${item.env})"></i>
+        <span class="asset-copy"><b>${item.name}</b><small>${item.user}@${item.host}</small></span>
+        ${item.id === state.sessionId ? `<i class="live" title="已连接"></i>` : ""}
+        <span class="asset-actions">
+          <button type="button" data-edit="${item.id}" title="编辑">✎</button>
+        </span>
+      </div>`).join("")}
+  `).join("") || `<p class="hint">没有匹配的连接</p>`;
+  $("recent").innerHTML = assets.filter((item) => item.quick || item.id === "test").slice(0, 3).map((item) => `
+    <button type="button" data-open="${item.id}">
+      <i class="stripe" style="background:var(--${item.env})"></i>
+      <span><b>${item.name}</b><small>${item.user}@${item.host}:${item.port}</small></span>
+      <em>${item.id === "dev" ? "今天 11:07" : "昨天"}</em>
+    </button>`).join("");
+}
+
+function renderSession() {
+  const asset = assetById(state.sessionId);
+  const connected = Boolean(asset);
+  $("welcome").classList.toggle("hidden", connected);
+  $("term").classList.toggle("hidden", !connected);
+  $("context").classList.toggle("hidden", !connected);
+  $("status").classList.toggle("hidden", !connected);
+  $("sftp").classList.toggle("hidden", !(connected && state.sftp));
+  renderTabs();
+  renderAssets();
+  if (!asset) return;
+  $("context").className = `context ${asset.env}`;
+  $("ctxName").textContent = asset.name;
+  $("ctxEnv").textContent = envName[asset.env];
+  $("ctxHost").textContent = `${asset.user}@${asset.host}:${asset.port}`;
+  $("ctxCwd").textContent = asset.cwd;
+  $("sftpBtn").classList.toggle("on", state.sftp);
+  $("castBtn").classList.toggle("on", state.broadcast);
+  $("recBtn").classList.toggle("on", state.recording);
+  $("recBtn").querySelector("span").textContent = state.recording ? "录制中" : "录制";
+  $("term").innerHTML = `${logs[asset.log] || logs.idle}\n<span class="c-prompt">${asset.prompt}</span><i class="cursor"></i>`;
+  const diskBad = asset.disk >= 90;
+  const cpuWarn = asset.cpu >= 60;
+  $("status").innerHTML = `
+    <button type="button" id="statusBtn">↑ 872 B/s</button>
+    <button type="button" id="statusBtn2">↓ 1.1 KB/s</button>
+    <button type="button" id="statusBtn3" class="${cpuWarn ? "warn" : ""}">CPU ${asset.cpu}%</button>
+    <button type="button" id="statusBtn4">内存 1.8 GB</button>
+    <button type="button" id="statusBtn5" class="${diskBad ? "bad" : ""}">磁盘 ${asset.disk}%</button>
+    <span class="spacer"></span>
+    <span>${state.recording ? "正在写入 ~/Documents/hexshell-logs" : "传输 · 空闲"}</span>`;
+  ["statusBtn", "statusBtn2", "statusBtn3", "statusBtn4", "statusBtn5"].forEach((id) => {
+    $(id).onclick = (event) => { event.stopPropagation(); openPopover("statsPop"); };
+  });
+  $("statsTitle").textContent = asset.name;
+  $("cpuLabel").textContent = `${asset.cpu}%`;
+  $("cpuMeter").style.width = `${asset.cpu}%`;
+  $("diskLabel").textContent = diskBad ? `已用 ${asset.disk}% · 空间不足` : `已用 ${asset.disk}%`;
+  $("diskMeter").className = `meter ${diskBad ? "bad" : ""}`;
+  $("diskMeter").querySelector("i").style.width = `${asset.disk}%`;
+  $("crumb").innerHTML = `<span>/opt / </span><b>hexdemo</b>`;
+  $("deployHost").textContent = `${asset.host} · ${asset.cwd}`;
+}
+
+function renderFiles() {
+  $("fileBody").innerHTML = files.map((file) => `
+    <tr class="row ${state.selectedFile === file.name ? "selected" : ""}" data-file="${file.name}">
+      <td><div class="name-cell">${file.kind === "dir" ? "📁" : file.kind === "jar" ? "☕" : "📄"}<span>${file.name}</span>${file.running ? `<i class="tag">运行中</i>` : ""}</div></td>
+      <td>${file.size}</td>
+      <td>${file.time}</td>
+    </tr>`).join("");
+  const selected = files.find((file) => file.name === state.selectedFile);
+  $("selectNote").textContent = selected ? `已选 1 项` : "未选择";
+  $("sftpFoot").innerHTML = selected
+    ? `<span style="flex:1">${selected.name}</span>
+       <button class="text-btn" type="button" data-act="down">下载</button>
+       <button class="text-btn" type="button" data-act="chmod">权限</button>
+       ${selected.deploy ? `<button class="primary" type="button" data-act="deploy" style="height:26px">部署</button>` : ""}`
+    : `选中文件后，下载、权限和部署出现在这里。`;
+}
+
+function openSession(id) {
+  closePopovers();
+  state.sessionId = id;
+  state.sftp = Boolean(id);
+  state.selectedFile = "";
+  renderSession();
+  if (id) toast(`已连接 ${assetById(id).name}`);
+}
+function show(id) { $(id).classList.remove("hidden"); }
+function hide(id) { $(id).classList.add("hidden"); }
+
+$("search").addEventListener("input", renderAssets);
+document.body.addEventListener("click", (event) => {
+  const edit = event.target.closest("[data-edit]");
+  if (edit) { show("editor"); return; }
+  const open = event.target.closest("[data-open]");
+  if (open) { openSession(open.dataset.open); return; }
+  const file = event.target.closest("[data-file]");
+  if (file) {
+    state.selectedFile = file.dataset.file;
+    renderFiles();
+    return;
+  }
+  const act = event.target.closest("[data-act]");
+  if (act) {
+    if (act.dataset.act === "deploy") show("deployDlg");
+    else toast(act.dataset.act === "down" ? "开始下载到本地目录" : "权限用八进制输入，例如 644");
+    return;
+  }
+  if (!event.target.closest("[data-popover]") && !event.target.closest("[data-popover-trigger]")) closePopovers();
+});
+
+$("newBtn").onclick = () => show("editor");
+$("welcomeNew").onclick = () => show("editor");
+$("welcomeImport").onclick = () => toast("将自动识别 JSON、CSV 和 SSH config");
+$("importBtn").onclick = () => toast("将自动识别 JSON、CSV 和 SSH config");
+$("folderBtn").onclick = () => toast("新分类会出现在「我的连接」下，和环境分组彼此独立");
+$("moreSideBtn").onclick = () => toast("导出不含密码。批量修改从这里进入。");
+$("fpBtn").onclick = () => toast("主机指纹在应用自己的 known_hosts，不在侧栏展示绝对路径");
+$("collapseBtn").onclick = () => {
+  state.collapsed = !state.collapsed;
+  $("side").classList.toggle("collapsed", state.collapsed);
+  $("collapseBtn").textContent = state.collapsed ? "展" : "收起";
+};
+$("sftpBtn").onclick = () => { state.sftp = !state.sftp; renderSession(); };
+$("sftpClose").onclick = () => { state.sftp = false; renderSession(); };
+$("uploadBtn").onclick = () => toast("上传到终端当前目录 " + (assetById(state.sessionId)?.cwd || ""));
+$("upFileBtn").onclick = () => toast("上传到文件栏当前目录 /opt/hexdemo");
+$("quickBtn").onclick = (event) => { event.stopPropagation(); openPopover("quickPop"); };
+$("historyBtn").onclick = (event) => { event.stopPropagation(); openPopover("historyPop"); };
+$("moreBtn").onclick = (event) => { event.stopPropagation(); openPopover("morePop"); };
+$("castBtn").onclick = () => {
+  state.broadcast = !state.broadcast;
+  renderSession();
+  toast(state.broadcast ? "输入会同时发到已勾选的会话" : "已关闭输入广播");
+};
+$("recBtn").onclick = () => {
+  state.recording = !state.recording;
+  renderSession();
+};
+$("settingsBtn").onclick = () => toast("设置仍是五页：样式、终端、交互、传输与日志、高亮规则");
+document.querySelectorAll("[data-sftp-tab]").forEach((button) => {
+  button.onclick = () => {
+    document.querySelectorAll("[data-sftp-tab]").forEach((item) => item.classList.toggle("on", item === button));
+    const filesOn = button.dataset.sftpTab === "files";
+    $("filePane").classList.toggle("hidden", !filesOn);
+    $("transferPane").classList.toggle("hidden", filesOn);
+  };
+});
+document.querySelectorAll("[data-cmd]").forEach((button) => {
+  button.onclick = () => {
+    closePopovers();
+    if (button.dataset.cmd === "param") show("paramDlg");
+    else toast("已发送到当前终端");
+  };
+});
+$("histList").innerHTML = history.map((cmd) => `<button type="button" data-hist="${cmd}"><span>${cmd}</span></button>`).join("");
+document.querySelectorAll("[data-hist]").forEach((button) => {
+  button.onclick = () => { closePopovers(); toast("已回填，未执行：" + button.dataset.hist); };
+});
+$("splitBtn").onclick = () => { closePopovers(); toast("分屏是同一资产的另一个独立会话，两边可以进不同目录"); };
+$("copySessBtn").onclick = () => { closePopovers(); toast("已复制会话"); };
+$("pureBtn").onclick = () => { closePopovers(); state.sftp = false; renderSession(); toast("纯终端模式：收起文件栏和侧栏信息"); $("side").classList.add("collapsed"); };
+$("tunnelBtn").onclick = () => { closePopovers(); toast("这条连接有 1 条本地转发，随会话自动启动"); };
+document.querySelectorAll("[data-close]").forEach((button) => { button.onclick = () => hide(button.dataset.close); });
+document.querySelectorAll("[data-editor]").forEach((button) => {
+  button.onclick = () => {
+    document.querySelectorAll("[data-editor]").forEach((item) => item.classList.toggle("on", item === button));
+    const tab = button.dataset.editor;
+    $("editorBasic").classList.toggle("hidden", tab !== "basic");
+    $("editorTunnel").classList.toggle("hidden", tab !== "tunnel");
+    $("editorOther").classList.toggle("hidden", tab === "basic" || tab === "tunnel");
+  };
+});
+document.querySelectorAll("#envChips button").forEach((button) => {
+  button.onclick = () => document.querySelectorAll("#envChips button").forEach((item) => item.classList.toggle("on", item === button));
+});
+$("testBtn").onclick = () => {
+  $("testBtn").textContent = "测试中…";
+  setTimeout(() => {
+    $("testBtn").textContent = "测试连接";
+    $("testResult").classList.remove("hidden");
+  }, 600);
+};
+$("saveBtn").onclick = () => { hide("editor"); toast("已保存。密码在钥匙串，不在 JSON。"); };
+$("paramInput").addEventListener("input", () => {
+  $("paramPreview").textContent = "将执行：systemctl restart " + ($("paramInput").value || "{{服务名}}");
+});
+$("paramOk").onclick = () => { hide("paramDlg"); toast("已执行：" + $("paramPreview").textContent.replace("将执行：", "")); };
+$("deployGo").onclick = () => { hide("deployDlg"); toast("已向 PID 5695 发送 SIGTERM，等待退出后启动 1.5.0"); };
+$("themeBtn").onclick = () => {
+  const root = document.documentElement;
+  const next = root.dataset.theme === "light" ? "dark" : "light";
+  root.dataset.theme = next;
+  $("themeBtn").textContent = next === "light" ? "深色" : "浅色";
+};
+$("notesBtn").onclick = () => $("notes").classList.toggle("hidden");
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    document.querySelectorAll(".modal-back").forEach((el) => el.classList.add("hidden"));
+    closePopovers();
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    $("search").focus();
+  }
+});
+
+renderFiles();
+renderSession();
+if (location.hash === "#work" || location.hash === "#editor") openSession("dev");
+if (location.hash === "#editor") show("editor");
+if (location.hash === "#prod") openSession("order-01");
+</script>
+</body>
+</html>

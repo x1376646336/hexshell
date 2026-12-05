@@ -18,6 +18,10 @@ export function BroadcastWrite(arg1, arg2) {
   return window['go']['main']['App']['BroadcastWrite'](arg1, arg2);
 }
 
+export function CancelTransfer(arg1, arg2) {
+  return window['go']['main']['App']['CancelTransfer'](arg1, arg2);
+}
+
 export function ClearHistory(arg1) {
   return window['go']['main']['App']['ClearHistory'](arg1);
 }
@@ -184,6 +188,10 @@ export function SftpAsRoot(arg1) {
 
 export function SftpChmod(arg1, arg2, arg3) {
   return window['go']['main']['App']['SftpChmod'](arg1, arg2, arg3);
+}
+
+export function SftpCopyRemote(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['SftpCopyRemote'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function SftpDelete(arg1, arg2, arg3) {

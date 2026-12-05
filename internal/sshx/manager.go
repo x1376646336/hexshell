@@ -2,6 +2,7 @@ package sshx
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -83,6 +84,7 @@ type Session struct {
 	sudoSession *ssh.Session
 
 	tunnelMu sync.Mutex
+	closed   bool // protected by tunnelMu; prevents starts racing session teardown
 	tunnels  map[string]*runningTunnel
 }
 
@@ -105,6 +107,14 @@ type Manager struct {
 	authMu            sync.Mutex
 	authPrompts       map[string]*authPromptWaiter
 	authPromptTimeout time.Duration
+
+	transferMu sync.Mutex
+	transfers  map[string]transferTask
+}
+
+type transferTask struct {
+	sessionID string
+	cancel    context.CancelFunc
 }
 
 type authPromptReply struct {
@@ -123,7 +133,48 @@ func NewManager() *Manager {
 		sessions:          make(map[string]*Session),
 		authPrompts:       make(map[string]*authPromptWaiter),
 		authPromptTimeout: defaultAuthWait,
+		transfers:         make(map[string]transferTask),
 	}
+}
+
+func (m *Manager) startTransfer(sessionID string) (string, context.Context) {
+	id := newID()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.transferMu.Lock()
+	m.transfers[id] = transferTask{sessionID: sessionID, cancel: cancel}
+	m.transferMu.Unlock()
+	return id, ctx
+}
+
+func (m *Manager) finishTransfer(id string) {
+	m.transferMu.Lock()
+	if task, ok := m.transfers[id]; ok {
+		delete(m.transfers, id)
+		task.cancel()
+	}
+	m.transferMu.Unlock()
+}
+
+// CancelTransfer interrupts an active SFTP transfer. The task remains visible
+// to the UI through its final sftp:progress event, but no partial file is kept.
+func (m *Manager) CancelTransfer(sessionID, transferID string) error {
+	transferID = strings.TrimSpace(transferID)
+	if transferID == "" {
+		return errors.New("传输任务标识为空")
+	}
+	m.transferMu.Lock()
+	task, ok := m.transfers[transferID]
+	if !ok {
+		m.transferMu.Unlock()
+		return errors.New("传输任务已结束或不存在")
+	}
+	if task.sessionID != sessionID {
+		m.transferMu.Unlock()
+		return errors.New("传输任务不属于当前会话")
+	}
+	task.cancel()
+	m.transferMu.Unlock()
+	return nil
 }
 
 func (m *Manager) prepareAuth(cfg *Config) {
@@ -360,7 +411,7 @@ func (m *Manager) Open(cfg Config) (model.SessionInfo, error) {
 	go m.keepalive(s)
 	go func() {
 		err := sess.Wait()
-		m.finish(s.ID, exitReason(err))
+		m.finishSession(s.ID, exitReason(err), shouldReconnect(err))
 	}()
 
 	// Apply shell configuration after the shell exists.
@@ -477,6 +528,11 @@ func (m *Manager) emitLog(sessionID, msg string) {
 	}
 }
 
+func shouldReconnect(err error) bool {
+	var exit *ssh.ExitError
+	return err != nil && !errors.As(err, &exit)
+}
+
 func exitReason(err error) string {
 	if err == nil {
 		return "会话已结束（远端 shell 退出）"
@@ -578,13 +634,30 @@ func cleanBootstrapOutput(data []byte) ([]byte, bool) {
 	}
 
 	prefix := data[:i]
-	end := len(prefix)
-	for end > 0 && (prefix[end-1] == '\r' || prefix[end-1] == '\n') {
-		end--
+	// Some SSH servers ignore the ECHO=0 PTY mode (or turn echo back on from
+	// their profile), so the shell prints the entire bootstrap command before
+	// executing it. The command contains the marker name in plain text while
+	// the real marker at i is an OSC escape sequence. Remove that echoed line
+	// as well; otherwise the private setup script leaks into the terminal.
+	echoedCommand := false
+	if echoed := bytes.Index(prefix, []byte("hexshell-bootstrap")); echoed >= 0 {
+		echoedCommand = true
+		lineStart := 0
+		if j := bytes.LastIndexAny(prefix[:echoed], "\r\n"); j >= 0 {
+			lineStart = j + 1
+		}
+		prefix = prefix[:lineStart]
 	}
-	lineStart := 0
-	if j := bytes.LastIndexAny(prefix[:end], "\r\n"); j >= 0 {
-		lineStart = j + 1
+	lineStart := len(prefix)
+	if !echoedCommand {
+		lineStart = 0
+		end := len(prefix)
+		for end > 0 && (prefix[end-1] == '\r' || prefix[end-1] == '\n') {
+			end--
+		}
+		if j := bytes.LastIndexAny(prefix[:end], "\r\n"); j >= 0 {
+			lineStart = j + 1
+		}
 	}
 
 	cleaned := make([]byte, 0, lineStart+len(data)-i-len(marker))
@@ -730,6 +803,10 @@ func (m *Manager) CloseAll() {
 }
 
 func (m *Manager) finish(id, reason string) {
+	m.finishSession(id, reason, false)
+}
+
+func (m *Manager) finishSession(id, reason string, reconnect bool) {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
 	if ok {
@@ -739,11 +816,16 @@ func (m *Manager) finish(id, reason string) {
 	if !ok {
 		return
 	}
+	var tunnelIDs []string
 	s.once.Do(func() {
 		// Deliver whatever terminal output is still buffered before the UI
 		// stops listening for this session.
 		s.flushOutput(m)
-		m.stopSessionTunnels(s)
+		// Unblock pending remote listener requests before acquiring tunnelMu.
+		if s.client != nil {
+			_ = s.client.Close()
+		}
+		tunnelIDs = m.stopSessionTunnels(s)
 		m.SFTPClose(s.ID)
 		s.recMu.Lock()
 		if s.rec != nil {
@@ -763,7 +845,7 @@ func (m *Manager) finish(id, reason string) {
 		}
 	})
 	if m.OnClosed != nil {
-		m.OnClosed(model.SessionClosedEvent{SessionID: id, Reason: reason})
+		m.OnClosed(model.SessionClosedEvent{SessionID: id, Reason: reason, Reconnect: reconnect, TunnelIDs: tunnelIDs})
 	}
 }
 
@@ -786,11 +868,13 @@ func (m *Manager) keepalive(s *Session) {
 		select {
 		case err := <-done:
 			if err != nil {
-				m.finish(s.ID, "连接已断开（心跳失败）")
+				m.finishSession(s.ID, "连接已断开（心跳失败）", true)
 				return
 			}
-		case <-time.After(10 * time.Second):
-			m.finish(s.ID, "连接已断开（心跳超时）")
+		case <-time.After(30 * time.Second):
+			// Allow three former timeout windows for transient network stalls.
+			// Keep only one request in flight: SSH global replies are ordered.
+			m.finishSession(s.ID, "连接已断开（心跳超时）", true)
 			return
 		}
 	}
