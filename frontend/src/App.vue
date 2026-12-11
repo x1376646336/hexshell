@@ -2231,26 +2231,114 @@ async function verifyDropRouting(panelDir: string) {
     <div class="app-ambient-mesh" aria-hidden="true"></div>
     <LensIntro :version="info?.version" :logo-src="hexShellLogo" />
 
-    <aside class="sidebar glass-specular" aria-label="连接资产">
-      <div class="brand">
-        <img class="logo" :src="hexShellLogo" alt="" width="42" height="44" aria-hidden="true" />
-        <div>
-          <div class="brand-line">
-            <span class="brand-name">HexShell</span>
-            <span v-if="info?.version" class="brand-version metal-badge">v{{ info.version }}</span>
-          </div>
-          <div class="brand-sub">你的远程工作空间</div>
+    <header class="tabs session-tabs">
+      <div class="topbar-brand">
+        <img class="logo" :src="hexShellLogo" alt="" width="24" height="26" aria-hidden="true" />
+        <div class="brand-line">
+          <span class="brand-name">HexShell</span>
+          <span v-if="info?.version" class="brand-version metal-badge">v{{ info.version }}</span>
         </div>
         <button
           type="button"
           class="sidebar-collapse-btn"
-          title="收起侧边栏"
-          aria-label="收起侧边栏"
-          @click="sidebarCollapsed = true"
+          :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          @click="sidebarCollapsed = !sidebarCollapsed"
         >
-          <PanelLeftClose :size="15" />
+          <PanelLeftOpen v-if="sidebarCollapsed" :size="15" />
+          <PanelLeftClose v-else :size="15" />
         </button>
       </div>
+      <div class="session-tab-list" role="tablist" aria-label="会话标签">
+        <div
+          v-for="tab in tabs"
+          :key="tab.id"
+          class="tab"
+          :class="{ active: tab.id === activeTabId }"
+          role="tab"
+          :aria-selected="tab.id === activeTabId"
+          :tabindex="tab.id === activeTabId ? 0 : -1"
+          aria-haspopup="menu"
+          :title="`${tab.title} · 右键管理会话`"
+          @click="activateTab(tab)"
+          @contextmenu.prevent.stop="openTabContextMenu($event, tab)"
+          @keydown="openTabContextMenuFromKeyboard($event, tab)"
+        >
+          <span class="tab-state" :class="{ connecting: tab.connecting, closed: !tab.connecting && !tabHasLivePane(tab) }"></span>
+          <span class="tab-title">{{ tab.title }}</span>
+          <button class="tab-close" title="关闭" aria-label="关闭会话" @click.stop="requestCloseTab(tab)"><X :size="12" /></button>
+        </div>
+        <div v-if="!tabs.length" class="tab-empty"><LayoutDashboard :size="14" />工作台<span class="workspace-tab-label">概览</span></div>
+      </div>
+      <!-- Keep the new-connection button outside the scrollable tab list: when
+           many sessions overflow the strip it must stay clickable instead of
+           scrolling out of view with the tabs. -->
+      <button class="new-tab" title="新建连接" aria-label="新建连接" @click="startCreate"><Plus :size="15" /></button>
+      <div class="tabs-spacer window-drag-region" aria-hidden="true"></div>
+      <div v-if="tabs.length" class="tabs-count">{{ allPanes.length }} 个会话</div>
+      <div v-if="activeTab && !activeTab.connecting && !activeTab.connectError" class="session-tools">
+        <button
+          class="window-tool session-tool"
+          :class="{ on: broadcastOpen || broadcastTargets.length > 1 }"
+          title="输入广播"
+          aria-label="输入广播"
+          @click="broadcastOpen = !broadcastOpen"
+        ><RadioTower :size="15" /></button>
+        <button
+          v-if="!pureTerm"
+          class="window-tool session-tool"
+          title="上传文件到终端当前目录"
+          aria-label="上传文件"
+          @click="uploadToCwd"
+        ><FileUp :size="15" /></button>
+        <button
+          v-if="!pureTerm"
+          class="window-tool session-tool"
+          :class="{ on: activeTab.sftpOpen }"
+          :title="activeTab.sftpOpen ? '收起 SFTP 文件栏' : '展开 SFTP 文件栏'"
+          aria-label="显示或隐藏 SFTP"
+          @click="activeTab.sftpOpen = !activeTab.sftpOpen"
+        ><PanelRight :size="15" /></button>
+        <button
+          ref="quickButtonRef"
+          class="window-tool session-tool"
+          :class="{ on: quickMenuOpen }"
+          title="快捷命令"
+          aria-label="快捷命令"
+          aria-haspopup="menu"
+          :aria-expanded="quickMenuOpen"
+          @click="toggleQuickMenu"
+        ><Zap :size="15" /></button>
+        <button class="window-tool session-tool" title="命令历史" aria-label="命令历史" @click="historyOpen = true"><History :size="15" /></button>
+        <button
+          class="window-tool session-tool record-action"
+          :class="{ on: activeTab.recording }"
+          :title="activeTab.recording ? '结束记录' : '记录终端日志'"
+          :aria-label="activeTab.recording ? '结束记录' : '记录终端日志'"
+          @click="toggleRecording"
+        ><span class="record-dot"></span></button>
+        <button
+          ref="sessionMoreButtonRef"
+          class="window-tool session-tool"
+          :class="{ on: sessionMenuOpen }"
+          title="更多会话操作"
+          aria-label="更多会话操作"
+          aria-haspopup="menu"
+          :aria-expanded="sessionMenuOpen"
+          @click="toggleSessionMenu"
+        ><EllipsisVertical :size="16" /></button>
+      </div>
+      <span class="session-tool-separator"></span>
+      <button class="window-tool theme-toggle" :title="resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'" :aria-label="resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'" :disabled="!settingsLoaded || themeSaving" @click="toggleTheme($event)"><Transition name="theme-icon" mode="out-in"><Sun v-if="resolvedTheme === 'dark'" key="sun" :size="16" /><Moon v-else key="moon" :size="16" /></Transition></button>
+      <button class="window-tool" title="设置" aria-label="设置" @click="settingsOpen = true"><SettingsIcon :size="16" /></button>
+    </header>
+
+    <div v-if="runtimeUnavailable" class="runtime-banner" role="alert">
+      界面预览 · 连接服务器和保存配置请使用 HexShell 桌面应用。
+    </div>
+
+    <div class="workspace-shell">
+      <aside class="sidebar glass-specular" aria-label="连接资产">
 
       <div class="search-wrap beam-border">
         <Search :size="14" />
@@ -2408,103 +2496,6 @@ async function verifyDropRouting(panelDir: string) {
     </aside>
 
     <main class="main">
-      <div v-if="runtimeUnavailable" class="runtime-banner" role="alert">
-        界面预览 · 连接服务器和保存配置请使用 HexShell 桌面应用。
-      </div>
-      <div class="tabs session-tabs">
-        <button
-          v-if="sidebarCollapsed"
-          type="button"
-          class="window-tool"
-          title="展开侧边栏"
-          aria-label="展开侧边栏"
-          @click="sidebarCollapsed = false"
-        >
-          <PanelLeftOpen :size="16" />
-        </button>
-        <div class="session-tab-list" role="tablist" aria-label="会话标签">
-          <div
-            v-for="tab in tabs"
-            :key="tab.id"
-            class="tab"
-            :class="{ active: tab.id === activeTabId }"
-            role="tab"
-            :aria-selected="tab.id === activeTabId"
-            :tabindex="tab.id === activeTabId ? 0 : -1"
-            aria-haspopup="menu"
-            :title="`${tab.title} · 右键管理会话`"
-            @click="activateTab(tab)"
-            @contextmenu.prevent.stop="openTabContextMenu($event, tab)"
-            @keydown="openTabContextMenuFromKeyboard($event, tab)"
-          >
-            <span class="tab-state" :class="{ connecting: tab.connecting, closed: !tab.connecting && !tabHasLivePane(tab) }"></span>
-            <span class="tab-title">{{ tab.title }}</span>
-            <button class="tab-close" title="关闭" aria-label="关闭会话" @click.stop="requestCloseTab(tab)"><X :size="12" /></button>
-          </div>
-          <div v-if="!tabs.length" class="tab-empty"><LayoutDashboard :size="14" />工作台<span class="workspace-tab-label">概览</span></div>
-        </div>
-        <!-- Keep the new-connection button outside the scrollable tab list: when
-             many sessions overflow the strip it must stay clickable instead of
-             scrolling out of view with the tabs. -->
-        <button class="new-tab" title="新建连接" aria-label="新建连接" @click="startCreate"><Plus :size="15" /></button>
-        <div class="tabs-spacer window-drag-region" aria-hidden="true"></div>
-        <div v-if="tabs.length" class="tabs-count">{{ allPanes.length }} 个会话</div>
-        <div v-if="activeTab && !activeTab.connecting && !activeTab.connectError" class="session-tools">
-          <button
-            class="window-tool session-tool"
-            :class="{ on: broadcastOpen || broadcastTargets.length > 1 }"
-            title="输入广播"
-            aria-label="输入广播"
-            @click="broadcastOpen = !broadcastOpen"
-          ><RadioTower :size="15" /></button>
-          <button
-            v-if="!pureTerm"
-            class="window-tool session-tool"
-            title="上传文件到终端当前目录"
-            aria-label="上传文件"
-            @click="uploadToCwd"
-          ><FileUp :size="15" /></button>
-          <button
-            v-if="!pureTerm"
-            class="window-tool session-tool"
-            :class="{ on: activeTab.sftpOpen }"
-            :title="activeTab.sftpOpen ? '收起 SFTP 文件栏' : '展开 SFTP 文件栏'"
-            aria-label="显示或隐藏 SFTP"
-            @click="activeTab.sftpOpen = !activeTab.sftpOpen"
-          ><PanelRight :size="15" /></button>
-          <button
-            ref="quickButtonRef"
-            class="window-tool session-tool"
-            :class="{ on: quickMenuOpen }"
-            title="快捷命令"
-            aria-label="快捷命令"
-            aria-haspopup="menu"
-            :aria-expanded="quickMenuOpen"
-            @click="toggleQuickMenu"
-          ><Zap :size="15" /></button>
-          <button class="window-tool session-tool" title="命令历史" aria-label="命令历史" @click="historyOpen = true"><History :size="15" /></button>
-          <button
-            class="window-tool session-tool record-action"
-            :class="{ on: activeTab.recording }"
-            :title="activeTab.recording ? '结束记录' : '记录终端日志'"
-            :aria-label="activeTab.recording ? '结束记录' : '记录终端日志'"
-            @click="toggleRecording"
-          ><span class="record-dot"></span></button>
-          <button
-            ref="sessionMoreButtonRef"
-            class="window-tool session-tool"
-            :class="{ on: sessionMenuOpen }"
-            title="更多会话操作"
-            aria-label="更多会话操作"
-            aria-haspopup="menu"
-            :aria-expanded="sessionMenuOpen"
-            @click="toggleSessionMenu"
-          ><EllipsisVertical :size="16" /></button>
-        </div>
-        <span class="session-tool-separator"></span>
-        <button class="window-tool theme-toggle" :title="resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'" :aria-label="resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'" :disabled="!settingsLoaded || themeSaving" @click="toggleTheme($event)"><Transition name="theme-icon" mode="out-in"><Sun v-if="resolvedTheme === 'dark'" key="sun" :size="16" /><Moon v-else key="moon" :size="16" /></Transition></button>
-        <button class="window-tool" title="设置" aria-label="设置" @click="settingsOpen = true"><SettingsIcon :size="16" /></button>
-      </div>
 
       <div v-if="broadcastOpen" class="broadcast-bar">
         <span class="bb-label">输入广播目标（键入的内容会同时发送到勾选的会话）</span>
@@ -2696,6 +2687,7 @@ async function verifyDropRouting(panelDir: string) {
         @toggle="statsCollapsed = !statsCollapsed"
       />
     </main>
+    </div>
 
     <AssetEditor
       v-if="editorOpen"

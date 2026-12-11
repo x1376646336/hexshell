@@ -749,13 +749,16 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
   position: relative;
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
+  padding: 10px 8px 10px 12px;
+  background: var(--terminal-bg);
 }
 
 .term-host {
   width: 100%;
   height: 100%;
-  padding: 10px 4px 6px 12px;
-  background: var(--terminal-bg);
+  padding: 0;
+  background: transparent;
 }
 
 .terminal-search {
