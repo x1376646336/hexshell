@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   Clipboard,
   ClipboardPaste,
@@ -2627,17 +2626,6 @@ async function verifyDropRouting(panelDir: string) {
           </div>
         </div>
 
-        <Transition name="sftp-edge">
-          <button
-            v-if="activeTab && !activeTab.connecting && !activeTab.connectError && focusedPane && !pureTerm && !activeTab.sftpOpen"
-            class="sftp-edge-toggle closed"
-            title="展开 SFTP 文件栏"
-            aria-label="展开 SFTP 文件栏"
-            aria-expanded="false"
-            @click="activeTab.sftpOpen = true"
-          ><ChevronLeft :size="17" /></button>
-        </Transition>
-
         <Transition name="sftp-dock">
           <div
             v-if="activeTab && activeTab.sftpOpen && focusedPane && !pureTerm"
@@ -2649,16 +2637,7 @@ async function verifyDropRouting(panelDir: string) {
               class="panel-splitter"
               title="拖动调整面板宽度"
               @mousedown="startPanelResize"
-            >
-              <button
-                class="sftp-edge-toggle open"
-                title="收起 SFTP 文件栏"
-                aria-label="收起 SFTP 文件栏"
-                aria-expanded="true"
-                @mousedown.stop
-                @click.stop="activeTab.sftpOpen = false"
-              ><ChevronRight :size="17" /></button>
-            </div>
+            ></div>
             <SftpPanel
               :key="`sftp-${rootKey}-${focusedPane}`"
               :ref="(el: any) => (sftpRef = el)"
@@ -3715,42 +3694,6 @@ async function verifyDropRouting(panelDir: string) {
 }
 .panel-splitter:hover {
   background: var(--accent-soft);
-}
-.sftp-edge-toggle {
-  width: 22px;
-  height: 48px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  color: var(--muted-strong);
-  background: var(--dock-tab-bg);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 2px 8px rgba(20, 40, 70, 0.08);
-  backdrop-filter: blur(8px);
-  cursor: pointer;
-  z-index: 7;
-  transition: color 0.12s, background 0.12s, border-color 0.12s;
-}
-.sftp-edge-toggle:hover,
-.sftp-edge-toggle:focus-visible {
-  color: var(--accent);
-  background: var(--dock-tab-hover);
-  border-color: var(--accent);
-}
-.sftp-edge-toggle.closed {
-  position: absolute;
-  top: 50%;
-  right: 0;
-  transform: translateY(-50%);
-  border-right: 0;
-  border-radius: 7px 0 0 7px;
-}
-.sftp-edge-toggle.open {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  border-radius: 7px;
 }
 
 .modal-backdrop {
