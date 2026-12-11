@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronsRight, Clock3, Cpu, HardDrive, LoaderCircle, MemoryStick, Wifi } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Cpu, HardDrive, LoaderCircle, MemoryStick, Wifi } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { SessionStats } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
@@ -24,6 +24,7 @@ const loading = ref(false)
 const error = ref('')
 const cpuSamples = ref<number[]>([])
 const networkSamples = ref<number[]>([])
+const detailOpen = ref(false)
 
 let previous: model.RemoteStats | null = null
 let pollTimer: number | null = null
@@ -35,6 +36,17 @@ const diskAvailable = computed(() => {
   const current = snapshot.value
   return current ? Math.max(0, Number(current.diskTotal) - Number(current.diskUsed)) : null
 })
+
+function severityTone(percent: number | null): 'ok' | 'warn' | 'crit' {
+  if (percent === null) return 'ok'
+  if (percent >= 85) return 'crit'
+  if (percent >= 75) return 'warn'
+  return 'ok'
+}
+
+const memoryTone = computed(() => severityTone(memoryPercent.value))
+const diskTone = computed(() => severityTone(diskPercent.value))
+
 const uptime = computed(() => {
   const seconds = snapshot.value?.uptimeSec
   if (seconds === undefined || seconds < 0) return { days: '--', time: '--:--' }
@@ -43,12 +55,17 @@ const uptime = computed(() => {
   return { days: `${Math.floor(seconds / 86400)} 天`, time: `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}` }
 })
 
-function sparkline(samples: number[], maximum = 100): string {
-  return samples.map((value, index) => `${(index / 23) * 48},${22 - Math.min(1, value / maximum) * 19}`).join(' ')
+function sparkline(samples: number[], maximum = 100, width = 56, height = 16): string {
+  if (!samples.length) return ''
+  const divisor = Math.max(1, samples.length - 1)
+  return samples
+    .map((value, index) => `${((index / divisor) * width).toFixed(1)},${(height - Math.min(1, value / maximum) * (height - 3) - 1).toFixed(1)}`)
+    .join(' ')
 }
 
-const cpuLine = computed(() => sparkline(cpuSamples.value))
-const networkLine = computed(() => sparkline(networkSamples.value, Math.max(1, ...networkSamples.value)))
+const cpuLine = computed(() => sparkline(cpuSamples.value, 100, 56, 16))
+const cpuDetailLine = computed(() => sparkline(cpuSamples.value, 100, 220, 42))
+const networkLine = computed(() => sparkline(networkSamples.value, Math.max(1, ...networkSamples.value), 180, 34))
 
 function ratio(value?: number, total?: number): number | null {
   const current = Number(value)
@@ -58,7 +75,7 @@ function ratio(value?: number, total?: number): number | null {
 }
 
 function formatPercent(value: number | null): string {
-  return value === null ? '--' : `${value.toFixed(value >= 10 ? 0 : 1)}%`
+  return value === null ? '--' : `${value.toFixed(value >= 10 ? 1 : 1)}%`
 }
 
 function formatBytes(value: number | null, perSecond = false): string {
@@ -146,9 +163,10 @@ function restartPolling() {
 }
 
 watch(() => [props.sessionId, props.active, props.enabled], restartPolling, { immediate: true })
+watch(() => props.collapsed, (isCollapsed) => {
+  if (isCollapsed) detailOpen.value = false
+})
 
-// 窗口不可见时不采样：每次采样都会在远端跑一遍探测命令，
-// 应用挂在后台时没必要每 2.5 秒敲一次 SSH。
 function onVisibilityChange() {
   if (document.hidden) {
     stopPolling()
@@ -166,158 +184,516 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside class="remote-stats" :class="{ collapsed }" aria-label="远程主机状态">
-    <header class="stats-head">
-      <button type="button" :title="collapsed ? '展开主机状态' : '收起主机状态'" :aria-label="collapsed ? '展开主机状态' : '收起主机状态'" :aria-expanded="!collapsed" @click="emit('toggle')">
-        <ChevronLeft v-if="collapsed" :size="17" />
-        <ChevronsRight v-else :size="17" />
-      </button>
-    </header>
-    <div v-show="!collapsed" class="stats-content">
-      <p v-if="error" class="stats-error" role="status" :title="error">读取失败</p>
-      <div class="stat tone-blue" :title="error || `CPU 使用率 ${formatPercent(cpuPercent)} · ${snapshot?.cpuCores || '--'} 核`">
-        <LoaderCircle v-if="loading && !snapshot" class="spin stat-icon" :size="21" />
-        <Cpu v-else class="stat-icon" :size="21" />
-        <span>CPU</span>
-        <strong>{{ formatPercent(cpuPercent) }}</strong>
-        <svg class="sparkline" viewBox="0 0 48 25" aria-hidden="true">
-          <polygon v-if="cpuSamples.length > 1" :points="`0,25 ${cpuLine} ${((cpuSamples.length - 1) / 23) * 48},25`" />
-          <polyline :points="cpuLine" />
-        </svg>
+  <section class="telemetry-hud-wrap" :class="{ collapsed }" aria-label="远程主机状态">
+    <!-- Expandable Asymmetric Bento Detail Drawer (1.22fr 1.22fr 1fr) -->
+    <Transition name="hud-drawer">
+      <div v-if="detailOpen && !collapsed" class="telemetry-bento">
+        <div class="bento-card glass-specular">
+          <div class="bento-head">
+            <span class="bento-title"><Cpu :size="14" />CPU 实时负载</span>
+            <strong class="bento-value tone-ok">{{ formatPercent(cpuPercent) }}</strong>
+          </div>
+          <svg v-if="cpuSamples.length > 1" class="bento-wave" viewBox="0 0 220 42" aria-hidden="true">
+            <polygon :points="`0,42 ${cpuDetailLine} 220,42`" />
+            <polyline :points="cpuDetailLine" />
+          </svg>
+          <div v-else class="bento-wave-wait">等待下次采样绘制 CPU 趋势…</div>
+          <div class="bento-foot">
+            <span>{{ snapshot?.cpuCores || '--' }} 核心</span>
+            <span>采样间隔 2.5s</span>
+          </div>
+        </div>
+
+        <div class="bento-card glass-specular">
+          <div class="bento-head">
+            <span class="bento-title"><MemoryStick :size="14" />内存与磁盘健康度</span>
+            <span v-if="diskTone === 'crit'" class="bento-pill crit">磁盘高水位</span>
+            <span v-else-if="diskTone === 'warn' || memoryTone === 'warn'" class="bento-pill warn">资源关注</span>
+            <span v-else class="bento-pill ok">运行正常</span>
+          </div>
+          <div class="bento-meters">
+            <div class="meter-row">
+              <div class="meter-label">
+                <span>内存 (RAM)</span>
+                <strong :class="`tone-${memoryTone}`">{{ snapshot ? `${formatBytes(Number(snapshot.memoryUsed))} · ${formatPercent(memoryPercent)}` : '--' }}</strong>
+              </div>
+              <div class="hud-meter"><i :class="`tone-${memoryTone}`" :style="{ width: `${memoryPercent ?? 0}%` }"></i></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label">
+                <span>根分区 (/)</span>
+                <strong :class="`tone-${diskTone}`">{{ diskPercent !== null ? `${formatPercent(diskPercent)} · 余 ${formatBytes(diskAvailable)}` : '--' }}</strong>
+              </div>
+              <div class="hud-meter"><i :class="`tone-${diskTone}`" :style="{ width: `${diskPercent ?? 0}%` }"></i></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bento-card glass-specular">
+          <div class="bento-head">
+            <span class="bento-title"><Wifi :size="14" />网络吞吐</span>
+            <span class="bento-sub">{{ uptime.days }} {{ uptime.time }}</span>
+          </div>
+          <svg v-if="networkSamples.length > 1" class="bento-wave compact" viewBox="0 0 180 34" aria-hidden="true">
+            <polygon :points="`0,34 ${networkLine} 180,34`" />
+            <polyline :points="networkLine" />
+          </svg>
+          <div v-else class="bento-wave-wait compact">等待网络吞吐采样…</div>
+          <div class="bento-rates">
+            <span class="rate-up"><ArrowUp :size="12" />{{ formatBytes(uploadRate, true) }}</span>
+            <span class="rate-down"><ArrowDown :size="12" />{{ formatBytes(downloadRate, true) }}</span>
+          </div>
+        </div>
       </div>
-      <div class="stat tone-purple" :title="memoryTitle()">
-        <MemoryStick class="stat-icon" :size="21" />
-        <span>内存</span>
-        <strong>{{ snapshot ? formatBytes(Number(snapshot.memoryUsed)) : '--' }}</strong>
-        <div class="stat-meter" :aria-label="`内存使用率 ${formatPercent(memoryPercent)}`"><i :style="{ width: `${memoryPercent ?? 0}%` }"></i></div>
-        <small>{{ formatPercent(memoryPercent) }}</small>
+    </Transition>
+
+    <!-- Bottom Horizontal Live Telemetry HUD Bar -->
+    <footer class="telemetry-hud glass-specular">
+      <div v-if="!collapsed" class="hud-metrics">
+        <p v-if="error" class="hud-error" role="status" :title="error">监控读取异常</p>
+
+        <div class="hud-item" :title="error || `CPU 使用率 ${formatPercent(cpuPercent)} · ${snapshot?.cpuCores || '--'} 核`">
+          <LoaderCircle v-if="loading && !snapshot" class="spin hud-accent" :size="13" />
+          <span v-else class="hud-dot ok"></span>
+          <span class="hud-label">CPU</span>
+          <strong class="hud-val">{{ formatPercent(cpuPercent) }}</strong>
+          <svg v-if="cpuSamples.length > 1" class="hud-spark" viewBox="0 0 56 16" aria-hidden="true">
+            <polyline :points="cpuLine" />
+          </svg>
+        </div>
+
+        <div class="hud-item" :title="memoryTitle()">
+          <MemoryStick :size="13" class="hud-icon" />
+          <span class="hud-label">内存</span>
+          <div class="hud-meter sm"><i :class="`tone-${memoryTone}`" :style="{ width: `${memoryPercent ?? 0}%` }"></i></div>
+          <strong class="hud-val" :class="`tone-${memoryTone}`">
+            {{ snapshot ? `${formatBytes(Number(snapshot.memoryUsed))} · ${formatPercent(memoryPercent)}` : '--' }}
+          </strong>
+        </div>
+
+        <div class="hud-item" :title="diskTitle()">
+          <HardDrive :size="13" class="hud-icon" />
+          <span class="hud-label">磁盘</span>
+          <div class="hud-meter sm"><i :class="`tone-${diskTone}`" :style="{ width: `${diskPercent ?? 0}%` }"></i></div>
+          <strong class="hud-val" :class="`tone-${diskTone}`">
+            {{ diskPercent !== null ? `${formatPercent(diskPercent)} (余${formatBytes(diskAvailable)})` : '--' }}
+          </strong>
+        </div>
+
+        <div class="hud-item hud-net" :title="error || `上行 ${formatBytes(uploadRate, true)} · 下行 ${formatBytes(downloadRate, true)}`">
+          <span class="hud-label">网络</span>
+          <span class="rate-up"><ArrowUp :size="11" />{{ formatBytes(uploadRate, true) }}</span>
+          <span class="rate-down"><ArrowDown :size="11" />{{ formatBytes(downloadRate, true) }}</span>
+        </div>
       </div>
-      <div class="stat tone-green" :title="diskTitle()">
-        <HardDrive class="stat-icon" :size="21" />
-        <span>磁盘</span>
-        <strong>{{ formatBytes(diskAvailable) }}</strong>
-        <div class="stat-meter" :aria-label="`磁盘使用率 ${formatPercent(diskPercent)}`"><i :style="{ width: `${diskPercent ?? 0}%` }"></i></div>
-        <small>可用空间</small>
+
+      <div v-else class="hud-collapsed-summary">
+        <span class="hud-dot ok"></span>
+        <span>CPU {{ formatPercent(cpuPercent) }}</span>
+        <span>·</span>
+        <span>内存 {{ formatPercent(memoryPercent) }}</span>
+        <span>·</span>
+        <span>磁盘 {{ formatPercent(diskPercent) }}</span>
       </div>
-      <div class="stat tone-green stat-network" :title="error || `上行 ${formatBytes(uploadRate, true)} · 下行 ${formatBytes(downloadRate, true)}`">
-        <Wifi class="stat-icon network-icon" :size="22" />
-        <span>网络</span>
-        <div class="network-rate upload"><ArrowUp :size="12" /><strong>{{ formatBytes(uploadRate) }}</strong></div>
-        <div class="network-rate download"><ArrowDown :size="12" /><strong>{{ formatBytes(downloadRate) }}</strong></div>
-        <svg class="sparkline" viewBox="0 0 48 25" aria-hidden="true">
-          <polygon v-if="networkSamples.length > 1" :points="`0,25 ${networkLine} ${((networkSamples.length - 1) / 23) * 48},25`" />
-          <polyline :points="networkLine" />
-        </svg>
+
+      <div class="hud-actions">
+        <span v-if="!collapsed" class="hud-uptime" title="远程主机自开机以来的运行时间">
+          运行 <strong>{{ uptime.days }} {{ uptime.time }}</strong>
+        </span>
+        <button
+          v-if="!collapsed"
+          type="button"
+          class="hud-btn"
+          :class="{ active: detailOpen }"
+          :aria-expanded="detailOpen"
+          @click="detailOpen = !detailOpen"
+        >
+          <span>详细</span>
+          <ChevronUp v-if="!detailOpen" :size="12" />
+          <ChevronDown v-else :size="12" />
+        </button>
+        <button
+          type="button"
+          class="hud-btn icon"
+          :title="collapsed ? '展开主机监控栏' : '收起主机监控栏'"
+          :aria-label="collapsed ? '展开主机监控栏' : '收起主机监控栏'"
+          :aria-expanded="!collapsed"
+          @click="emit('toggle')"
+        >
+          <ChevronUp v-if="collapsed" :size="13" />
+          <ChevronDown v-else :size="13" />
+        </button>
       </div>
-      <div class="stat stat-uptime" title="远程主机自开机以来的运行时间">
-        <Clock3 class="stat-icon" :size="20" />
-        <span>运行</span>
-        <strong>{{ uptime.days }}</strong>
-        <small>{{ uptime.time }}</small>
-      </div>
-    </div>
-  </aside>
+    </footer>
+  </section>
 </template>
 
 <style scoped>
-.remote-stats {
-  width: var(--stats-width);
-  min-width: var(--stats-width);
-  height: 100%;
-  overflow: hidden;
+.telemetry-hud-wrap {
   display: flex;
   flex-direction: column;
-  background: var(--chrome-bg);
-  border-left: 1px solid var(--border);
-  color: var(--muted-strong);
+  gap: 8px;
+  flex: 0 0 auto;
+  min-width: 0;
 }
-.stats-head {
-  height: 48px;
-  flex: 0 0 48px;
+
+.telemetry-bento {
   display: grid;
-  place-items: center;
+  grid-template-columns: 1.22fr 1.22fr 1fr;
+  gap: 10px;
 }
-.stats-head button {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  color: var(--muted-strong);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  cursor: pointer;
-}
-.stats-head button:hover {
-  color: var(--accent);
-  border-color: var(--border-strong);
-}
-.stats-content {
-  flex: 1;
-  min-height: 0;
+
+.bento-card {
   display: flex;
   flex-direction: column;
-  overflow-y: auto;
-  scrollbar-width: none;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
 }
-.stats-content::-webkit-scrollbar { display: none; }
-.stat {
-  flex: 1 0 104px;
-  max-height: 148px;
+
+.bento-head {
   display: flex;
   align-items: center;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 4px;
-  font-size: 11px;
+  justify-content: space-between;
+  gap: 8px;
 }
-.stat > span { color: var(--muted-strong); }
-.stat strong {
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 550;
+
+.bento-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bento-value {
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  max-width: 100%;
+}
+
+.bento-sub {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bento-wave {
+  width: 100%;
+  height: 40px;
+  overflow: visible;
+}
+.bento-wave.compact {
+  height: 32px;
+}
+.bento-wave-wait {
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.bento-wave-wait.compact {
+  height: 32px;
+}
+.bento-wave polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.bento-wave polygon {
+  fill: var(--accent);
+  opacity: 0.14;
+}
+
+.bento-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bento-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.bento-pill.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.bento-pill.warn {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 15%, transparent);
+}
+.bento-pill.crit {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+}
+
+.bento-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.meter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.meter-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.bento-rates {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.telemetry-hud {
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  border-radius: 15px;
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.telemetry-hud::-webkit-scrollbar { display: none; }
+
+.telemetry-hud-wrap.collapsed .telemetry-hud {
+  height: 32px;
+}
+
+.hud-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.hud-metrics::-webkit-scrollbar { display: none; }
+
+.hud-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.hud-icon {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.hud-label {
+  color: var(--muted);
+}
+.hud-val {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 7px;
+}
+.hud-dot.ok {
+  background: var(--ok);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ok) 65%, transparent);
+}
+
+.hud-spark {
+  width: 56px;
+  height: 16px;
+  flex: 0 0 56px;
+}
+.hud-spark polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hud-meter {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-tab);
+}
+.hud-meter.sm {
+  width: 48px;
+}
+.hud-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 420ms var(--ease-out);
+}
+
+.tone-ok,
+.hud-meter i.tone-ok {
+  color: var(--ok);
+}
+.hud-meter i.tone-ok {
+  background: var(--ok);
+}
+.tone-warn {
+  color: var(--warning);
+}
+.hud-meter i.tone-warn {
+  background: var(--warning);
+}
+.tone-crit {
+  color: var(--danger);
+}
+.hud-meter i.tone-crit {
+  background: var(--danger);
+}
+
+.hud-net {
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.rate-up,
+.rate-down {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 600;
+}
+.rate-up { color: #e98526; }
+.rate-down { color: var(--ok); }
+
+.hud-collapsed-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.hud-uptime {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.hud-uptime strong {
+  color: var(--muted-strong);
+  font-weight: 500;
+}
+
+.hud-btn {
+  height: 24px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-tab);
+  color: var(--muted-strong);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+.hud-btn.icon {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+}
+.hud-btn:hover,
+.hud-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+}
+
+.hud-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11px;
   white-space: nowrap;
 }
-.stat > strong {
-  padding: 0 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
+
+.hud-accent {
+  color: var(--accent);
 }
-.stat small {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 12px;
+.spin {
+  animation: spin 0.9s linear infinite;
 }
-.tone-blue, .network-icon { color: var(--accent); }
-.tone-purple { color: #9a4aff; }
-.tone-green { color: #13b860; }
-.stat-meter {
-  width: 34px;
-  height: 7px;
-  overflow: hidden;
-  margin-top: 4px;
-  border-radius: 5px;
-  background: color-mix(in srgb, currentColor 12%, transparent);
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
-.stat-meter i { display: block; height: 100%; background: currentColor; border-radius: inherit; }
-.sparkline { width: 48px; height: 25px; flex-shrink: 0; }
-.sparkline polyline { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.sparkline polygon { fill: currentColor; opacity: 0.12; }
-.network-rate { display: flex; align-items: center; gap: 3px; width: 100%; justify-content: center; }
-.network-rate strong { font-size: 10px; }
-.network-rate.upload { color: #e98526; }
-.stat-network { flex-basis: 128px; }
-.stat-uptime { flex-basis: 94px; }
-.stat-uptime > strong { background: transparent; }
-.stats-error { margin: 0; color: var(--danger); text-align: center; font-size: 9px; }
-.spin { animation: spin 0.9s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (max-height: 720px) {
-  .stat { flex-basis: 84px; gap: 4px; padding-block: 8px; }
-  .stat-network { flex-basis: 110px; }
-  .stat-uptime { flex-basis: 74px; }
+
+.hud-drawer-enter-active,
+.hud-drawer-leave-active {
+  transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
+}
+.hud-drawer-enter-from,
+.hud-drawer-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+@media (max-width: 1180px) {
+  .hud-uptime {
+    display: none;
+  }
+}
+
+@media (max-width: 1080px) {
+  .hud-meter.sm {
+    display: none;
+  }
+  .hud-metrics {
+    gap: 11px;
+  }
+}
+
+@media (max-width: 960px) {
+  .telemetry-bento {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

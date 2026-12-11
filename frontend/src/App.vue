@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ChevronDown,
   ChevronLeft,
@@ -15,6 +15,8 @@ import {
   History,
   KeyRound,
   EllipsisVertical,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
   Pencil,
   Plus,
@@ -24,6 +26,7 @@ import {
   Rows2,
   Search,
   Settings as SettingsIcon,
+  ShieldCheck,
   SlidersHorizontal,
   Star,
   Trash2,
@@ -33,6 +36,10 @@ import {
   Zap,
   Columns2,
   Keyboard,
+  Moon,
+  Sun,
+  Terminal,
+  LayoutDashboard,
 } from 'lucide-vue-next'
 import { model } from '../wailsjs/go/models'
 import {
@@ -77,6 +84,7 @@ import {
   WindowSetLightTheme,
   WindowSetSystemDefaultTheme,
 } from '../wailsjs/runtime/runtime'
+import WorkspaceHome from './components/WorkspaceHome.vue'
 import AssetEditor from './components/AssetEditor.vue'
 import AuthPromptDialog from './components/AuthPromptDialog.vue'
 import BatchEditDialog from './components/BatchEditDialog.vue'
@@ -84,14 +92,17 @@ import DeployJarDialog from './components/DeployJarDialog.vue'
 import ExternalLaunchDialog from './components/ExternalLaunchDialog.vue'
 import HistoryPopup from './components/HistoryPopup.vue'
 import ImportDialog from './components/ImportDialog.vue'
+import LensIntro from './components/LensIntro.vue'
 import ParamDialog from './components/ParamDialog.vue'
 import QuickCmdDialog from './components/QuickCmdDialog.vue'
 import RemoteStatsRail from './components/RemoteStatsRail.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import SftpPanel from './components/SftpPanel.vue'
 import TerminalPane from './components/TerminalPane.vue'
+import ThinkingOrb from './components/ThinkingOrb.vue'
 import TunnelManager from './components/TunnelManager.vue'
 import hexShellLogo from './assets/images/hexshell-logo.png'
+import { resolvePointerOrigin, runThemeTransition, setupPointerEffects, triggerThemeCrossfade } from './lib/motion'
 import {
   applyParams,
   b64Encode,
@@ -140,7 +151,14 @@ type ThemeMode = 'system' | 'light' | 'dark'
 type ResolvedTheme = 'light' | 'dark'
 
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
-const DEFAULT_UI_FONT = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+const DEFAULT_UI_FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', sans-serif"
+const LEGACY_BARE_NOTO_FONT = '"Noto Sans SC", "Source Han Sans SC", sans-serif'
+
+function resolveUiFontFamily(fontFamily?: string): string {
+  const trimmed = (fontFamily ?? '').trim()
+  if (!trimmed || trimmed === LEGACY_BARE_NOTO_FONT) return DEFAULT_UI_FONT
+  return trimmed
+}
 
 const assets = ref<model.Asset[]>([])
 const runtimeUnavailable = ref(!hasWailsRuntime())
@@ -156,6 +174,8 @@ const connectionSearchInput = ref<HTMLInputElement | null>(null)
 const info = ref<model.AppInfo | null>(null)
 const settings = ref<model.Settings>(model.Settings.createFrom({}))
 const systemDark = ref(systemThemeQuery.matches)
+const settingsLoaded = ref(!hasWailsRuntime())
+const themeSaving = ref(false)
 const toasts = ref<Toast[]>([])
 const closedPanes = ref<Record<string, string>>({})
 
@@ -208,13 +228,17 @@ const categoryError = ref('')
 const categorySaving = ref(false)
 const rootBusy = ref(false)
 const statsCollapsed = ref(false)
+const sidebarCollapsed = ref(false)
+const appShellRef = ref<HTMLElement | null>(null)
+let stopPointerEffects: (() => void) | null = null
 // The reason the last connection attempt failed. A toast disappears after a few
 // seconds, which leaves the user staring at an unchanged screen with no clue.
 const lastError = ref('')
 // SFTP panel handle, used to route dropped files to the directory it shows.
 const sftpRef = ref<any>(null)
 // Panel width is a user preference; it is persisted in settings.
-const panelWidth = ref(520)
+const panelWidth = ref(420)
+const panelResizing = ref(false)
 // Bumped to remount the SFTP panel (and thus refetch) after a privilege change.
 const rootKey = ref(0)
 
@@ -228,13 +252,16 @@ const resolvedTheme = computed<ResolvedTheme>(() =>
 
 watch(
   [themeMode, resolvedTheme],
-  ([mode, resolved]) => {
+  ([mode, resolved], oldVal) => {
+    if (oldVal && oldVal[1] !== resolved && !document.documentElement.classList.contains('theme-view-transition')) {
+      triggerThemeCrossfade(380)
+    }
     document.documentElement.dataset.theme = resolved
     document.documentElement.dataset.themeMode = mode
     document.documentElement.style.colorScheme = resolved
     if (!hasWailsRuntime()) return
-    if (resolved === 'light') WindowSetBackgroundColour(237, 241, 245, 255)
-    else WindowSetBackgroundColour(12, 17, 23, 255)
+    if (resolved === 'light') WindowSetBackgroundColour(220, 227, 236, 255)
+    else WindowSetBackgroundColour(9, 11, 14, 255)
     if (mode === 'system') WindowSetSystemDefaultTheme()
     else if (mode === 'light') WindowSetLightTheme()
     else WindowSetDarkTheme()
@@ -245,7 +272,7 @@ watch(
 watch(
   () => [settings.value.uiFontFamily, settings.value.enableAnimations] as const,
   ([fontFamily, enableAnimations]) => {
-    document.documentElement.style.setProperty('--ui-font', fontFamily || DEFAULT_UI_FONT)
+    document.documentElement.style.setProperty('--ui-font', resolveUiFontFamily(fontFamily))
     document.documentElement.dataset.motion = enableAnimations === false ? 'reduced' : 'full'
   },
   { immediate: true },
@@ -404,7 +431,7 @@ async function connectExternalLaunch() {
   externalLaunches.value = externalLaunches.value.filter((item) => item.id !== request.id)
 
   const pendingId = `external-connecting-${request.id}`
-  const pendingTab: Tab = {
+  const pendingTab = reactive<Tab>({
     id: pendingId,
     assetId: `external:${request.id}`,
     title: request.title || `${request.user}@${request.host}`,
@@ -418,7 +445,7 @@ async function connectExternalLaunch() {
     connecting: true,
     connectError: '',
     external: true,
-  }
+  })
   tabs.value.push(pendingTab)
   activeTabId.value = pendingId
   focusedPane.value = ''
@@ -521,7 +548,7 @@ function tabHasOpeningPane(tab: Tab): boolean {
 function builtInHighlightRules(theme: ResolvedTheme): HighlightRuleLike[] {
   const colors =
     theme === 'light'
-      ? { error: '#b42318', warning: '#946200', success: '#18794e', link: '#175cd3', info: '#087f8c' }
+      ? { error: '#c53c43', warning: '#a16207', success: '#147e52', link: '#165ecc', info: '#0e7490' }
       : { error: '#ff7b83', warning: '#f5c451', success: '#58d68d', link: '#61afef', info: '#56b6c2' }
   return [
     {
@@ -825,20 +852,61 @@ function navigateQuickMenu(event: KeyboardEvent) {
   buttons[next]?.focus()
 }
 
+let latestThemeToken = 0
+
 async function loadSettings() {
   try {
-    settings.value = await Settings()
-    if (settings.value.sftpPanelWidth && settings.value.sftpPanelWidth >= 280) {
-      panelWidth.value = settings.value.sftpPanelWidth
+    const next = await Settings()
+    const nextMode: ThemeMode = next.theme === 'light' || next.theme === 'dark' ? next.theme : 'system'
+    const nextResolved: ResolvedTheme = nextMode === 'system' ? (systemDark.value ? 'dark' : 'light') : nextMode
+    const applyLoaded = () => {
+      settings.value = next
+      settingsLoaded.value = true
+      if (settings.value.sftpPanelWidth && settings.value.sftpPanelWidth >= 280) {
+        panelWidth.value = settings.value.sftpPanelWidth
+      }
+    }
+    if (settingsLoaded.value && nextResolved !== resolvedTheme.value) {
+      runThemeTransition(resolvePointerOrigin(), applyLoaded)
+    } else {
+      applyLoaded()
     }
   } catch (e) {
     toast('error', errorText(e))
   }
 }
 
+async function toggleTheme(event?: MouseEvent) {
+  if (!settingsLoaded.value || themeSaving.value) return
+  const previous = settings.value.theme
+  const nextTheme: ThemeMode = resolvedTheme.value === 'dark' ? 'light' : 'dark'
+  const token = ++latestThemeToken
+  const fallbackEl = (event?.currentTarget as HTMLElement | null) ?? document.querySelector<HTMLElement>('.theme-toggle')
+  const origin = resolvePointerOrigin(event, fallbackEl)
+
+  runThemeTransition(origin, () => {
+    if (token === latestThemeToken) {
+      settings.value.theme = nextTheme
+    }
+  })
+
+  if (!hasWailsRuntime()) return
+  themeSaving.value = true
+  try {
+    await SaveSettings(model.Settings.createFrom({ ...settings.value, theme: nextTheme }))
+  } catch (error) {
+    ++latestThemeToken
+    settings.value.theme = previous
+    toast('error', errorText(error))
+  } finally {
+    themeSaving.value = false
+  }
+}
+
 /** Drag the splitter to resize the SFTP panel; the width is remembered. */
 function startPanelResize(event: MouseEvent) {
   event.preventDefault()
+  panelResizing.value = true
   const startX = event.clientX
   const startWidth = panelWidth.value
   const onMove = (move: MouseEvent) => {
@@ -846,6 +914,7 @@ function startPanelResize(event: MouseEvent) {
     panelWidth.value = Math.min(900, Math.max(280, Math.round(next)))
   }
   const onUp = () => {
+    panelResizing.value = false
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
     settings.value.sftpPanelWidth = panelWidth.value
@@ -908,7 +977,7 @@ async function openAsset(asset: model.Asset, layout: Layout = 'single', forceNew
   if (openingAssetId.value) return null
   openingAssetId.value = asset.id
   const pendingId = `connecting-${asset.id}-${Date.now()}`
-  const pendingTab: Tab = {
+  const pendingTab = reactive<Tab>({
     id: pendingId,
     assetId: asset.id,
     title: asset.name,
@@ -921,7 +990,7 @@ async function openAsset(asset: model.Asset, layout: Layout = 'single', forceNew
     sftpOpen: false,
     connecting: true,
     connectError: '',
-  }
+  })
   tabs.value.push(pendingTab)
   activeTabId.value = pendingId
   focusedPane.value = ''
@@ -1615,6 +1684,15 @@ function focusConnectionSearch() {
   window.requestAnimationFrame(() => connectionSearchInput.value?.focus())
 }
 
+function handleConnectionSearchShortcut(event: KeyboardEvent) {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return
+  if (pureTerm.value || !connectionSearchInput.value?.getClientRects().length) return
+  if (document.querySelector('.modal-backdrop, .deploy-backdrop, [aria-modal="true"]')) return
+  event.preventDefault()
+  event.stopPropagation()
+  focusConnectionSearch()
+}
+
 function startEdit(asset: model.Asset) {
   editing.value = asset
   editorOpen.value = true
@@ -1795,6 +1873,7 @@ function toggleRecordingEvent(event: RecordingEvent) {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleConnectionSearchShortcut, true)
   for (const id of reconnectJobs.keys()) cancelAutomaticReconnect(id)
   systemThemeQuery.removeEventListener('change', handleSystemThemeChange)
   document.removeEventListener('pointerdown', closeQuickMenuOnPointer, true)
@@ -1806,6 +1885,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', positionQuickMenu)
   window.removeEventListener('resize', positionTabContextMenu)
   window.removeEventListener('resize', positionSessionMenu)
+  stopPointerEffects?.()
+  stopPointerEffects = null
   if (hasWailsRuntime()) OnFileDropOff()
   for (const off of eventOffs) off()
   eventOffs.length = 0
@@ -1813,6 +1894,7 @@ onBeforeUnmount(() => {
 
 onMounted(async () => {
   systemThemeQuery.addEventListener('change', handleSystemThemeChange)
+  window.addEventListener('keydown', handleConnectionSearchShortcut, true)
   document.addEventListener('pointerdown', closeQuickMenuOnPointer, true)
   document.addEventListener('keydown', closeQuickMenuOnKey)
   document.addEventListener('pointerdown', closeTabContextMenuOnPointer, true)
@@ -1822,6 +1904,7 @@ onMounted(async () => {
   window.addEventListener('resize', positionQuickMenu)
   window.addEventListener('resize', positionTabContextMenu)
   window.addEventListener('resize', positionSessionMenu)
+  stopPointerEffects = setupPointerEffects(appShellRef.value)
   if (!hasWailsRuntime()) {
     runtimeUnavailable.value = true
     return
@@ -2144,27 +2227,40 @@ async function verifyDropRouting(panelDir: string) {
 </script>
 
 <template>
-  <div class="app">
-    <aside class="sidebar" aria-label="连接资产">
+  <div ref="appShellRef" class="app" :class="{ 'has-sessions': tabs.length > 0, 'sidebar-collapsed': sidebarCollapsed }">
+    <div class="app-ambient-mesh" aria-hidden="true"></div>
+    <LensIntro :version="info?.version" :logo-src="hexShellLogo" />
+
+    <aside class="sidebar glass-specular" aria-label="连接资产">
       <div class="brand">
-        <img class="logo" :src="hexShellLogo" alt="" aria-hidden="true" />
+        <img class="logo" :src="hexShellLogo" alt="" width="42" height="44" aria-hidden="true" />
         <div>
           <div class="brand-line">
             <span class="brand-name">HexShell</span>
-            <span class="brand-version">v{{ info?.version ?? '…' }}</span>
+            <span v-if="info?.version" class="brand-version metal-badge">v{{ info.version }}</span>
           </div>
-          <div class="brand-sub">SSH Workspace</div>
+          <div class="brand-sub">你的远程工作空间</div>
         </div>
+        <button
+          type="button"
+          class="sidebar-collapse-btn"
+          title="收起侧边栏"
+          aria-label="收起侧边栏"
+          @click="sidebarCollapsed = true"
+        >
+          <PanelLeftClose :size="15" />
+        </button>
       </div>
 
-      <div class="search-wrap">
+      <div class="search-wrap beam-border">
         <Search :size="14" />
         <input ref="connectionSearchInput" v-model="search" class="search" aria-label="搜索连接" placeholder="搜索连接/主机/IP" />
         <kbd class="search-shortcut">⌘ K</kbd>
       </div>
 
+      <button class="btn primary sidebar-create" @click="startCreate"><Plus :size="16" />新建连接</button>
+
       <div class="side-actions" aria-label="连接操作">
-        <button class="side-icon-btn" title="新建连接" aria-label="新建连接" @click="startCreate"><Plus :size="18" /></button>
         <button class="side-icon-btn" title="新建分类" aria-label="新建分类" @click="categoryOpen = true"><FolderPlus :size="17" /></button>
         <button class="side-icon-btn" title="导入连接" aria-label="导入连接" @click="importOpen = true"><Upload :size="17" /></button>
         <button class="side-icon-btn" title="导出连接" aria-label="导出连接" @click="exportAssets"><Download :size="17" /></button>
@@ -2207,7 +2303,7 @@ async function verifyDropRouting(panelDir: string) {
             <div
               v-for="asset in quickAssets"
               :key="`quick-${asset.id}`"
-              class="asset compact-asset"
+              class="asset compact-asset glass-specular"
               :class="{ selected: !batchMode && asset.id === selectedAsset, opening: !batchMode && asset.id === openingAssetId }"
               :aria-busy="asset.id === openingAssetId"
               :role="batchMode ? undefined : 'button'"
@@ -2219,7 +2315,7 @@ async function verifyDropRouting(panelDir: string) {
               :title="batchMode ? undefined : '单击选中，双击新建会话'"
             >
               <ChevronRight class="asset-chevron" :size="13" />
-              <span class="asset-terminal-icon">〉_</span>
+              <span class="asset-terminal-icon"><Terminal :size="15" /></span>
               <div class="asset-main"><div class="asset-name">{{ asset.name }}</div><div class="asset-sub">{{ asset.host }}:{{ asset.port }}</div></div>
               <span class="asset-user">{{ asset.user || '—' }}</span>
               <span class="dot" :style="{ background: asset.color || ENV_COLORS[asset.environment] || '#667085' }"></span>
@@ -2247,7 +2343,7 @@ async function verifyDropRouting(panelDir: string) {
               <div
                 v-for="asset in group.assets"
                 :key="asset.id"
-                class="asset"
+                class="asset glass-specular"
                 :class="{
                   selected: !batchMode && asset.id === selectedAsset,
                   'batch-selected': batchMode && batchIds.includes(asset.id),
@@ -2270,7 +2366,7 @@ async function verifyDropRouting(panelDir: string) {
                   :aria-label="`选择 ${asset.name}`"
                   @click.stop="toggleBatchAsset(asset.id)"
                 />
-                <span v-else class="asset-terminal-icon">〉_</span>
+                <span v-else class="asset-terminal-icon"><Terminal :size="15" /></span>
                 <div class="asset-main">
                   <div class="asset-name">{{ asset.name }}</div>
                   <div class="asset-sub">
@@ -2305,16 +2401,27 @@ async function verifyDropRouting(panelDir: string) {
       </div>
 
       <footer class="meta">
-        <span class="meta-link" :title="info?.knownHostsPath"><KeyRound :size="12" />主机指纹</span>
-        <span class="meta-path" :title="info?.knownHostsPath">{{ info?.knownHostsPath ?? '…' }}</span>
+        <span class="meta-badge" :title="info?.knownHostsPath"><ShieldCheck :size="13" /></span>
+        <span class="meta-link" :title="info?.knownHostsPath">指纹库</span>
+        <span class="meta-path" :title="info?.knownHostsPath">{{ info?.knownHostsPath ? 'known_hosts 已启用' : '…' }}</span>
       </footer>
     </aside>
 
     <main class="main">
       <div v-if="runtimeUnavailable" class="runtime-banner" role="alert">
-        当前页面未连接到 HexShell 桌面宿主。请从桌面应用启动，而不是直接打开 Vite 预览地址。
+        界面预览 · 连接服务器和保存配置请使用 HexShell 桌面应用。
       </div>
       <div class="tabs session-tabs">
+        <button
+          v-if="sidebarCollapsed"
+          type="button"
+          class="window-tool"
+          title="展开侧边栏"
+          aria-label="展开侧边栏"
+          @click="sidebarCollapsed = false"
+        >
+          <PanelLeftOpen :size="16" />
+        </button>
         <div class="session-tab-list" role="tablist" aria-label="会话标签">
           <div
             v-for="tab in tabs"
@@ -2334,7 +2441,7 @@ async function verifyDropRouting(panelDir: string) {
             <span class="tab-title">{{ tab.title }}</span>
             <button class="tab-close" title="关闭" aria-label="关闭会话" @click.stop="requestCloseTab(tab)"><X :size="12" /></button>
           </div>
-          <div v-if="!tabs.length" class="tab-empty">未打开会话</div>
+          <div v-if="!tabs.length" class="tab-empty"><LayoutDashboard :size="14" />工作台<span class="workspace-tab-label">概览</span></div>
         </div>
         <!-- Keep the new-connection button outside the scrollable tab list: when
              many sessions overflow the strip it must stay clickable instead of
@@ -2395,6 +2502,7 @@ async function verifyDropRouting(panelDir: string) {
           ><EllipsisVertical :size="16" /></button>
         </div>
         <span class="session-tool-separator"></span>
+        <button class="window-tool theme-toggle" :title="resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'" :aria-label="resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'" :disabled="!settingsLoaded || themeSaving" @click="toggleTheme($event)"><Transition name="theme-icon" mode="out-in"><Sun v-if="resolvedTheme === 'dark'" key="sun" :size="16" /><Moon v-else key="moon" :size="16" /></Transition></button>
         <button class="window-tool" title="设置" aria-label="设置" @click="settingsOpen = true"><SettingsIcon :size="16" /></button>
       </div>
 
@@ -2416,7 +2524,7 @@ async function verifyDropRouting(panelDir: string) {
         <button class="btn ghost" @click="lastError = ''">关闭</button>
       </div>
 
-      <div class="body" :class="{ 'with-remote-stats': showRemoteStatsRail }" :style="{ '--stats-width': statsCollapsed ? '36px' : '64px' }">
+      <div class="body">
         <div class="panes">
           <div
             v-for="tab in tabs"
@@ -2427,7 +2535,7 @@ async function verifyDropRouting(panelDir: string) {
             <div
               v-for="pane in tab.panes"
               :key="pane"
-              class="pane"
+              class="pane glass-specular"
               :class="{ focused: pane === focusedPane }"
               @mousedown="focusPane(pane)"
             >
@@ -2451,7 +2559,7 @@ async function verifyDropRouting(panelDir: string) {
                 <span class="tabs-spacer"></span>
               </div>
               <div v-if="openingPanes[pane]" class="pane-connecting" role="status">
-                <div class="connection-spinner" aria-hidden="true"></div>
+                <ThinkingOrb :size="44" />
                 <strong>正在创建分屏</strong>
                 <span>SSH 握手中，终端就绪后会自动显示</span>
               </div>
@@ -2499,50 +2607,20 @@ async function verifyDropRouting(panelDir: string) {
             </div>
           </div>
 
-          <div v-if="!tabs.length" class="welcome">
-            <div class="welcome-content">
-              <div class="welcome-visual" aria-hidden="true">
-                <img :src="hexShellLogo" alt="" />
-              </div>
-              <div class="welcome-heading">
-                <h1>连接你的远程服务器</h1>
-                <p>集中管理 SSH 会话、远端文件与隧道，让日常运维更直接、更可靠。</p>
-              </div>
-              <div class="welcome-actions">
-                <button class="btn primary" @click="startCreate"><Plus :size="17" />新建连接</button>
-                <button class="btn ghost" :disabled="!assets.length" @click="focusConnectionSearch">
-                  <Search :size="16" />{{ assets.length ? '选择已有连接' : '暂无已有连接' }}
-                </button>
-              </div>
-              <div class="welcome-features">
-                <article class="welcome-feature feature-blue">
-                  <span class="welcome-feature-icon"><Waypoints :size="20" /></span>
-                  <strong>灵活连接</strong>
-                  <p>支持密码、私钥、Agent、跳板机及 HTTP / SOCKS5 代理</p>
-                </article>
-                <article class="welcome-feature feature-green">
-                  <span class="welcome-feature-icon"><KeyRound :size="20" /></span>
-                  <strong>安全可靠</strong>
-                  <p>凭据存入 macOS 钥匙串，并校验远端主机指纹</p>
-                </article>
-                <article class="welcome-feature feature-purple">
-                  <span class="welcome-feature-icon"><Rows2 :size="20" /></span>
-                  <strong>会话工作区</strong>
-                  <p>多标签、分屏、快捷命令、日志搜索与会话录制</p>
-                </article>
-                <article class="welcome-feature feature-orange">
-                  <span class="welcome-feature-icon"><PanelRight :size="20" /></span>
-                  <strong>远端文件</strong>
-                  <p>SFTP 浏览、在线编辑、拖拽上传与传输进度管理</p>
-                </article>
-              </div>
-              <div class="welcome-trust" aria-label="产品特性">
-                <span></span><small>本地存储　·　钥匙串保护　·　无云端依赖</small><span></span>
-              </div>
-            </div>
-          </div>
+          <WorkspaceHome
+            v-if="!tabs.length"
+            :assets="assets"
+            :loading="assetsLoading"
+            :unavailable="runtimeUnavailable"
+            @create="startCreate"
+            @import="importOpen = true"
+            @search="focusConnectionSearch"
+            @connect="openAsset($event)"
+            @commands="openQuickManager(false)"
+            @settings="settingsOpen = true"
+          />
           <div v-if="activeTab?.connecting" class="connection-state">
-            <div class="connection-spinner" aria-hidden="true"></div>
+            <ThinkingOrb :size="56" />
             <h2>正在连接 {{ activeTab.title }}</h2>
             <p>{{ activeTab.host }} · SSH 握手中，请稍候</p>
             <button class="btn ghost" @click="closeTab(activeTab)">取消连接</button>
@@ -2558,56 +2636,65 @@ async function verifyDropRouting(panelDir: string) {
           </div>
         </div>
 
-        <button
-          v-if="activeTab && !activeTab.connecting && !activeTab.connectError && focusedPane && !pureTerm && !activeTab.sftpOpen"
-          class="sftp-edge-toggle closed"
-          title="展开 SFTP 文件栏"
-          aria-label="展开 SFTP 文件栏"
-          aria-expanded="false"
-          @click="activeTab.sftpOpen = true"
-        ><ChevronLeft :size="17" /></button>
-
-        <div
-          v-if="activeTab && activeTab.sftpOpen && focusedPane && !pureTerm"
-          class="panel-splitter"
-          title="拖动调整面板宽度"
-          @mousedown="startPanelResize"
-        >
+        <Transition name="sftp-edge">
           <button
-            class="sftp-edge-toggle open"
-            title="收起 SFTP 文件栏"
-            aria-label="收起 SFTP 文件栏"
-            aria-expanded="true"
-            @mousedown.stop
-            @click.stop="activeTab.sftpOpen = false"
-          ><ChevronRight :size="17" /></button>
-        </div>
-        <SftpPanel
-          v-if="activeTab && activeTab.sftpOpen && focusedPane && !pureTerm"
-          :key="`sftp-${rootKey}-${focusedPane}`"
-          :ref="(el: any) => (sftpRef = el)"
-          class="right-panel"
-          :style="{ width: `${panelWidth}px` }"
-          :session-id="focusedPane"
-          :asset-id="activeTab.assetId"
-          :cwd="activeTab.cwd"
-          :init-path="activeAsset?.initPath ?? ''"
-          :local-dir="settings.sftpLocalDir"
-          @close="activeTab.sftpOpen = false"
-          @error="(msg: string) => toast('error', msg)"
-          @notice="(msg: string) => toast('info', msg)"
-          @deploy-jar="openJarDeploy"
-        />
-        <RemoteStatsRail
-          v-if="showRemoteStatsRail"
-          class="workspace-stats"
-          :session-id="focusedPane"
-          :active="true"
-          :enabled="true"
-          :collapsed="statsCollapsed"
-          @toggle="statsCollapsed = !statsCollapsed"
-        />
+            v-if="activeTab && !activeTab.connecting && !activeTab.connectError && focusedPane && !pureTerm && !activeTab.sftpOpen"
+            class="sftp-edge-toggle closed"
+            title="展开 SFTP 文件栏"
+            aria-label="展开 SFTP 文件栏"
+            aria-expanded="false"
+            @click="activeTab.sftpOpen = true"
+          ><ChevronLeft :size="17" /></button>
+        </Transition>
+
+        <Transition name="sftp-dock">
+          <div
+            v-if="activeTab && activeTab.sftpOpen && focusedPane && !pureTerm"
+            class="sftp-dock"
+            :class="{ resizing: panelResizing }"
+            :style="{ '--panel-width': `${panelWidth}px` }"
+          >
+            <div
+              class="panel-splitter"
+              title="拖动调整面板宽度"
+              @mousedown="startPanelResize"
+            >
+              <button
+                class="sftp-edge-toggle open"
+                title="收起 SFTP 文件栏"
+                aria-label="收起 SFTP 文件栏"
+                aria-expanded="true"
+                @mousedown.stop
+                @click.stop="activeTab.sftpOpen = false"
+              ><ChevronRight :size="17" /></button>
+            </div>
+            <SftpPanel
+              :key="`sftp-${rootKey}-${focusedPane}`"
+              :ref="(el: any) => (sftpRef = el)"
+              class="right-panel"
+              :session-id="focusedPane"
+              :asset-id="activeTab.assetId"
+              :cwd="activeTab.cwd"
+              :init-path="activeAsset?.initPath ?? ''"
+              :local-dir="settings.sftpLocalDir"
+              @close="activeTab.sftpOpen = false"
+              @error="(msg: string) => toast('error', msg)"
+              @notice="(msg: string) => toast('info', msg)"
+              @deploy-jar="openJarDeploy"
+            />
+          </div>
+        </Transition>
       </div>
+
+      <RemoteStatsRail
+        v-if="showRemoteStatsRail"
+        class="workspace-stats"
+        :session-id="focusedPane"
+        :active="true"
+        :enabled="true"
+        :collapsed="statsCollapsed"
+        @toggle="statsCollapsed = !statsCollapsed"
+      />
     </main>
 
     <AssetEditor
@@ -2626,6 +2713,7 @@ async function verifyDropRouting(panelDir: string) {
     <ImportDialog v-if="importOpen" @close="importOpen = false" @done="refresh" />
     <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" @saved="loadSettings" />
     <Teleport to="body">
+      <Transition name="glass-popover">
       <section
         v-if="sessionMenuOpen"
         ref="sessionMenuRef"
@@ -2655,8 +2743,10 @@ async function verifyDropRouting(panelDir: string) {
           <Eraser :size="14" /><span>清屏</span>
         </button>
       </section>
+      </Transition>
     </Teleport>
     <Teleport to="body">
+      <Transition name="glass-popover">
       <section
         v-if="tabContextMenu"
         ref="tabContextMenuRef"
@@ -2710,8 +2800,10 @@ async function verifyDropRouting(panelDir: string) {
           </button>
         </div>
       </section>
+      </Transition>
     </Teleport>
     <Teleport to="body">
+      <Transition name="glass-popover">
       <section
         v-if="quickMenuOpen"
         ref="quickMenuRef"
@@ -2764,6 +2856,7 @@ async function verifyDropRouting(panelDir: string) {
           <button @click="openQuickManager(false)"><SettingsIcon :size="13" />管理快捷命令</button>
         </footer>
       </section>
+      </Transition>
     </Teleport>
     <QuickCmdDialog
       v-if="quickOpen"
@@ -2878,16 +2971,16 @@ async function verifyDropRouting(panelDir: string) {
       </div>
     </div>
 
-    <div class="toasts">
+    <TransitionGroup name="toast-pop" tag="div" class="toasts">
       <div v-for="t in toasts" :key="t.id" class="toast" :class="t.kind">{{ t.text }}</div>
-    </div>
+    </TransitionGroup>
   </div>
 </template>
 
 <style scoped>
 .side-actions {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 7px;
 }
 .side-icon-btn {
@@ -3413,14 +3506,6 @@ async function verifyDropRouting(panelDir: string) {
   min-width: 0;
   position: relative;
 }
-.workspace-stats {
-  position: relative;
-  z-index: 6;
-  flex: 0 0 var(--stats-width);
-}
-.body.with-remote-stats .sftp-edge-toggle.closed {
-  right: var(--stats-width);
-}
 
 /* A toast vanishes after a few seconds; this keeps the failure on screen until
    the user acknowledges it. */
@@ -3620,9 +3705,7 @@ async function verifyDropRouting(panelDir: string) {
 }
 .right-panel {
   min-width: 280px;
-  max-width: min(900px, calc(100% - 300px));
-  border-left: 1px solid var(--border);
-  background: var(--panel);
+  max-width: min(840px, calc(100% - 370px));
   overflow: hidden;
 }
 
@@ -3829,21 +3912,12 @@ async function verifyDropRouting(panelDir: string) {
   }
 
   .right-panel {
-    position: absolute;
-    inset: auto 0 0 auto;
-    width: min(88vw, 420px) !important;
+    position: static;
+    width: 100% !important;
     min-width: 0;
     max-width: 100%;
-    height: 62%;
-    border-top: 1px solid var(--border);
-    border-left: 1px solid var(--border);
-    z-index: 4;
+    height: 100%;
     box-shadow: -12px -8px 30px rgba(0, 0, 0, 0.28);
-  }
-
-  .body.with-remote-stats .right-panel {
-    right: var(--stats-width);
-    max-width: calc(100% - var(--stats-width));
   }
 
   .panel-splitter {

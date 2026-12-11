@@ -28,6 +28,8 @@ import {
   FileType2,
   FileVideo,
   ExternalLink,
+  Eye,
+  EyeOff,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -75,6 +77,7 @@ import {
 } from '../../wailsjs/go/main/App'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 import { errorText } from '../lib/api'
+import { emitCanvasRipple, useDropletIndicator } from '../lib/motion'
 import { setRemotePathDrag } from '../lib/remotePathDrag'
 
 /**
@@ -284,6 +287,10 @@ const CONFIG_NAMES = new Set([
 
 const tab = ref<'files' | 'history'>('files')
 const fileView = ref<'list' | 'grid'>('list')
+const tabTrackRef = ref<HTMLElement | null>(null)
+const viewTrackRef = ref<HTMLElement | null>(null)
+const { indicatorStyle: tabDropletStyle, flowing: tabFlowing } = useDropletIndicator(tabTrackRef, () => tab.value)
+const { indicatorStyle: viewDropletStyle, flowing: viewFlowing } = useDropletIndicator(viewTrackRef, () => fileView.value)
 const pathHistory = ref<string[]>([])
 const pathHistoryIndex = ref(-1)
 
@@ -296,10 +303,13 @@ const syncWithTerminal = ref(true)
 
 // listing
 const rows = ref<Row[]>([])
+const showDotfiles = ref(true)
+const visibleRows = computed(() => (showDotfiles.value ? rows.value : rows.value.filter((row) => !row.entry.name.startsWith('.'))))
+const rippleCanvas = ref<HTMLCanvasElement | null>(null)
 const checked = ref<string[]>([])
 // 行渲染里每行查一次数组是 O(n²)；查 Set 是 O(1)。
 const checkedSet = computed(() => new Set(checked.value))
-const allChecked = computed(() => rows.value.length > 0 && rows.value.every((row) => checkedSet.value.has(row.entry.path)))
+const allChecked = computed(() => visibleRows.value.length > 0 && visibleRows.value.every((row) => checkedSet.value.has(row.entry.path)))
 const selectedPath = ref('')
 const lastError = ref('')
 const confirmBox = ref<{ text: string; action: () => void } | null>(null)
@@ -787,8 +797,18 @@ function toggleCheck(path: string) {
   else checked.value.push(path)
 }
 
+function toggleSyncWithTerminal(event: MouseEvent) {
+  syncWithTerminal.value = !syncWithTerminal.value
+  emitCanvasRipple(rippleCanvas.value, event.clientX, event.clientY)
+}
+
+function triggerRefreshWithRipple(event: MouseEvent) {
+  emitCanvasRipple(rippleCanvas.value, event.clientX, event.clientY)
+  void refresh()
+}
+
 function toggleAllChecks() {
-  checked.value = allChecked.value ? [] : rows.value.map((row) => row.entry.path)
+  checked.value = allChecked.value ? [] : visibleRows.value.map((row) => row.entry.path)
 }
 
 function selectRow(row: Row) {
@@ -841,7 +861,7 @@ async function openContextMenu(row: Row, event: MouseEvent) {
 
 async function showContextMenu(row: Row, x: number, y: number) {
   const menuWidth = 196
-  const menuHeight = canDeployJar.value ? 292 : 250
+  const menuHeight = canDeployJar.value ? 318 : 280
   contextMenu.value = {
     row,
     x: Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8)),
@@ -1995,11 +2015,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="sftp">
+  <section class="sftp glass-specular">
+    <canvas ref="rippleCanvas" class="sftp-ripple-canvas" aria-hidden="true"></canvas>
     <!-- view tabs -->
     <div class="tabs" role="tablist" aria-label="文件面板">
-      <button class="tab" role="tab" :aria-selected="tab === 'files'" :class="{ active: tab === 'files' }" @click="switchTab('files')">文件列表</button>
-      <button class="tab" role="tab" :aria-selected="tab === 'history'" :class="{ active: tab === 'history' }" @click="switchTab('history')">传输历史</button>
+      <div ref="tabTrackRef" class="droplet-track tabs-droplet-track" :class="{ 'is-flowing': tabFlowing }">
+        <span class="droplet-indicator" :style="tabDropletStyle" aria-hidden="true">
+          <span class="droplet-lens"></span>
+        </span>
+        <button class="tab" role="tab" :aria-selected="tab === 'files'" :class="{ active: tab === 'files' }" @click="switchTab('files')">文件列表</button>
+        <button class="tab" role="tab" :aria-selected="tab === 'history'" :class="{ active: tab === 'history' }" @click="switchTab('history')">传输历史</button>
+      </div>
       <span class="tabs-spacer"></span>
       <button class="mini icon-only" title="关闭文件面板" aria-label="关闭文件面板" @click="emit('close')"><X :size="14" /></button>
     </div>
@@ -2018,7 +2044,7 @@ onBeforeUnmount(() => {
         placeholder="远端路径，回车跳转"
         @keydown.enter.prevent="submitPath"
       />
-      <button class="nav-button" title="刷新 (F5)" aria-label="刷新目录" :disabled="pathBusy" @click="refresh"><RefreshCw :size="15" :class="{ spin: pathBusy }" /></button>
+      <button class="nav-button" title="刷新 (F5)" aria-label="刷新目录" :disabled="pathBusy" @click="triggerRefreshWithRipple"><RefreshCw :size="15" :class="{ spin: pathBusy }" /></button>
     </div>
 
     <div class="path-meta">
@@ -2029,7 +2055,7 @@ onBeforeUnmount(() => {
           <button class="crumb" :title="seg.path" @click="manualGoTo(seg.path)">{{ seg.label }}</button>
         </template>
       </div>
-      <button class="sync-toggle" :class="{ active: syncWithTerminal }" :aria-pressed="syncWithTerminal" title="路径联动：终端 cd 时同步切换文件目录" @click="syncWithTerminal = !syncWithTerminal">
+      <button class="sync-toggle" :class="{ active: syncWithTerminal }" :aria-pressed="syncWithTerminal" title="路径联动：终端 cd 时同步切换文件目录" @click="toggleSyncWithTerminal">
         <Link :size="13" /><span>路径联动</span>
       </button>
     </div>
@@ -2074,7 +2100,21 @@ onBeforeUnmount(() => {
         >
           <MoreHorizontal :size="16" /><span class="responsive-label">更多</span>
         </button>
-        <div class="file-view-toggle" aria-label="文件显示方式">
+        <button
+          class="btn sm"
+          :class="{ on: !showDotfiles }"
+          :title="showDotfiles ? '隐藏点文件 (.*)' : '显示隐藏点文件 (.*)'"
+          :aria-label="showDotfiles ? '隐藏点文件' : '显示隐藏点文件'"
+          :aria-pressed="!showDotfiles"
+          @click="showDotfiles = !showDotfiles"
+        >
+          <EyeOff v-if="!showDotfiles" :size="14" />
+          <Eye v-else :size="14" />
+        </button>
+        <div ref="viewTrackRef" class="file-view-toggle droplet-track" :class="{ 'is-flowing': viewFlowing }" aria-label="文件显示方式">
+          <span class="droplet-indicator" :style="viewDropletStyle" aria-hidden="true">
+            <span class="droplet-lens"></span>
+          </span>
           <button :class="{ active: fileView === 'list' }" :aria-pressed="fileView === 'list'" title="列表视图" aria-label="列表视图" @click="fileView = 'list'"><List :size="16" /></button>
           <button :class="{ active: fileView === 'grid' }" :aria-pressed="fileView === 'grid'" title="网格视图" aria-label="网格视图" @click="fileView = 'grid'"><LayoutGrid :size="16" /></button>
         </div>
@@ -2091,7 +2131,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="tbody">
           <div
-            v-for="row in rows"
+            v-for="row in visibleRows"
             :key="row.key"
             class="trow"
             draggable="true"
@@ -2099,6 +2139,7 @@ onBeforeUnmount(() => {
             :class="{
               selected: row.entry.path === selectedPath || checkedSet.has(row.entry.path),
               pressed: row.entry.path === pressedPath,
+              dotfile: row.entry.name.startsWith('.'),
             }"
             @pointerdown="onRowPointerDown(row, $event)"
             @click="onRowClick(row, $event)"
@@ -2124,8 +2165,8 @@ onBeforeUnmount(() => {
             <span class="dim mono" :title="row.entry.mode">{{ ownerMode(row.entry.mode) }}</span>
             <span class="dim" :title="row.entry.modTime">{{ row.entry.modTime }}</span>
           </div>
-          <p v-if="rows.length === 0" class="empty">
-            {{ pathBusy ? '正在读取目录…' : '此目录为空，或尚未选择远端路径。' }}
+          <p v-if="visibleRows.length === 0" class="empty">
+            {{ pathBusy ? '正在读取目录…' : rows.length > 0 ? '当前已隐藏点文件，点上方眼睛图标可显示。' : '此目录为空，或尚未选择远端路径。' }}
           </p>
         </div>
       </div>
@@ -2187,20 +2228,22 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <!-- ================= file context menu ================= -->
-    <div
-      v-if="contextMenu"
-      class="context-layer"
-      @mousedown.self="closeContextMenu"
-      @wheel="closeContextMenu"
-      @contextmenu.prevent
-    >
+    <!-- ================= file context menu & top dialogs ================= -->
+    <Teleport to="body">
+      <Transition name="glass-menu">
       <div
-        ref="contextMenuEl"
-        class="file-context-menu"
-        role="menu"
-        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+        v-if="contextMenu"
+        class="context-layer"
+        @mousedown.self="closeContextMenu"
+        @wheel="closeContextMenu"
+        @contextmenu.prevent
       >
+        <div
+          ref="contextMenuEl"
+          class="file-context-menu"
+          role="menu"
+          :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+        >
         <div class="context-title" :title="contextMenu.row.entry.path">
           {{ actionRows.length > 1 ? `已选择 ${actionRows.length} 项` : contextMenu.row.entry.name }}
         </div>
@@ -2238,7 +2281,8 @@ onBeforeUnmount(() => {
           <Trash2 :size="14" />删除
         </button>
       </div>
-    </div>
+      </div>
+      </Transition>
 
     <!-- ================= create / rename ================= -->
     <div v-if="inlineKind" class="overlay">
@@ -2422,6 +2466,7 @@ onBeforeUnmount(() => {
         </footer>
       </form>
     </div>
+    </Teleport>
 
     <!-- Floating transfer window: it stays visible without consuming the
          SFTP layout height, so the file-panel edge toggle remains clickable. -->
@@ -2467,6 +2512,7 @@ onBeforeUnmount(() => {
       <div v-else class="transfer-empty">{{ transferFilter === 'all' ? '暂无传输任务，可拖入文件上传' : transferFilter === 'download' ? '暂无下载任务' : transferFilter === 'upload' ? '暂无上传任务' : '暂无跨服务器复制任务' }}</div>
     </div>
 
+    <Teleport to="body">
     <div v-if="transferDetailsOpen" class="overlay">
       <section class="card transfer-center" role="dialog" aria-modal="true" aria-labelledby="transfer-center-title">
         <header class="transfer-center-head">
@@ -2723,6 +2769,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    </Teleport>
   </section>
 </template>
 
@@ -2735,11 +2782,19 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--panel);
-  /* The App shell owns the panel boundary. Keeping another border here
-     creates a visible duplicate vertical rule beside the splitter. */
+  background: transparent;
   border-left: 0;
   font-size: 12px;
+  overflow: hidden;
+}
+
+.sftp-ripple-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 20;
 }
 
 .sftp.wails-drop-target-active {
@@ -2845,54 +2900,79 @@ onBeforeUnmount(() => {
 .tabs {
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 6px;
   min-height: 48px;
   flex: 0 0 48px;
   overflow: hidden;
-  padding: 7px 10px 0;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border);
-  background: var(--chrome-bg);
+  background: transparent;
+}
+
+.tabs-droplet-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  border-radius: 13px;
 }
 
 .tab {
-  flex: 0 0 104px;
+  flex: 0 0 auto;
   min-width: 0;
   max-width: none;
   background: transparent;
-  height: 41px;
-  align-self: flex-end;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  border: 1px solid transparent;
-  border-bottom: 2px solid transparent;
+  border: 0;
   color: var(--muted);
-  border-radius: 7px 7px 0 0;
-  padding: 0 18px;
+  border-radius: 10px;
+  padding: 0 14px;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: color 200ms var(--ease-out), transform 180ms var(--ease-out);
+}
+
+.tab:hover {
+  color: var(--text);
 }
 
 .tab.active {
   color: var(--text);
-  background: var(--panel);
-  border-color: var(--border);
-  border-bottom-color: var(--accent);
+  font-weight: 600;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.tab:active {
+  transform: scale(0.97);
 }
 
 .sync-toggle {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 5px;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
   border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
+  border-radius: 999px;
+  background: var(--surface-tab);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 10.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
 }
-.sync-toggle.active { color: var(--accent); background: var(--accent-soft); }
+.sync-toggle.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+}
 
 .tabs-spacer,
 .toolbar-spacer {
@@ -2998,11 +3078,13 @@ onBeforeUnmount(() => {
 }
 
 .file-toolbar .responsive-label { display: none; }
-.file-toolbar .btn.sm { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 6px; background: var(--panel); }
-.file-toolbar .btn.sm:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
-.file-view-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-.file-view-toggle button { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; color: var(--muted-strong); background: var(--panel); cursor: pointer; }
-.file-view-toggle button.active { color: var(--accent); background: var(--accent-soft); }
+.file-toolbar .btn.sm { width: 30px; height: 30px; padding: 0; justify-content: center; border-radius: 8px; background: var(--surface-tab); }
+.file-toolbar .btn.sm:hover:not(:disabled), .file-toolbar .btn.sm.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 34%, transparent); }
+.file-view-toggle { display: inline-flex; align-items: center; gap: 2px; height: 32px; border-radius: 10px; }
+.file-view-toggle .droplet-lens { border-radius: 7px; }
+.file-view-toggle button { width: 26px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 7px; color: var(--muted-strong); background: transparent; cursor: pointer; transition: color 180ms var(--ease-out); }
+.file-view-toggle button:hover { color: var(--text); }
+.file-view-toggle button.active { color: var(--accent); background: transparent; }
 .file-toolbar .selection-count { width: 48px; font-size: 10px; }
 
 @container (max-width: 500px) {
@@ -3037,9 +3119,10 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin: 0 12px 10px;
+  margin: 0 10px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 12px;
+  background: var(--surface-tab);
   overflow: hidden;
 }
 
@@ -3144,18 +3227,23 @@ onBeforeUnmount(() => {
 .file-table.grid-view .trow > :nth-child(3), .file-table.grid-view .trow > :nth-child(5), .file-table.grid-view .trow > :nth-child(6) { display: none; }
 
 .trow {
-  min-height: 37px;
-  padding: 5px 6px;
+  min-height: 36px;
+  padding: 5px 8px;
   border-radius: 0;
   border: 0;
   border-bottom: 1px solid var(--border);
   cursor: default;
   white-space: nowrap;
-  transition: background-color 80ms ease, box-shadow 80ms ease;
+  transition: background-color 110ms ease, box-shadow 110ms ease, opacity 140ms ease;
+}
+
+.trow.dotfile {
+  opacity: 0.76;
 }
 
 .trow:hover {
-  background: var(--panel-2);
+  background: var(--surface-hover);
+  opacity: 1;
 }
 
 .trow.selected {
@@ -3183,9 +3271,12 @@ onBeforeUnmount(() => {
   position: fixed;
   width: 196px;
   padding: 5px;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
+  font-size: 12px;
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 12px;
   box-shadow: var(--shadow-popover);
   outline: none;
 }
@@ -3280,8 +3371,8 @@ onBeforeUnmount(() => {
 .ico-key {
   color: var(--warning);
 }
-.ico-folder { color: #f3b52e; }
-.ico-folder :deep(svg) { fill: #ffd66e; }
+.ico-folder { color: #3b82f6; }
+.ico-folder :deep(svg) { fill: rgba(59, 130, 246, 0.22); }
 .ico-package, .ico-archive { color: #f18a23; }
 
 .ico-link {
@@ -3641,7 +3732,10 @@ onBeforeUnmount(() => {
 .overlay {
   position: fixed;
   inset: 0;
-  background: var(--overlay);
+  font-size: 12px;
+  background: var(--modal-overlay);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
   z-index: 80;

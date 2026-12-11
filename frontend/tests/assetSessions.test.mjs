@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
-import { ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { parse } from 'vue/compiler-sfc'
 
 // Exercise the actual App handlers and session-opening implementation, replacing
@@ -24,6 +24,7 @@ function harness(open) {
   const calls = []
   const closed = []
   const state = {
+    reactive,
     batchMode: ref(false), selectedAsset: ref(''), tabs: ref([]),
     activeTabId: ref(''), focusedPane: ref(''), tabContextMenu: ref(null),
     closedPanes: ref({}), openingAssetId: ref(''), lastError: ref(''),
@@ -101,4 +102,17 @@ test('both sidebar lists bind double-click and nested action buttons stop it', (
   assert.equal(app.match(/@dblclick="handleAssetDoubleClick\(asset\)"/g)?.length, 2)
   assert.match(app, /class="asset-side" @dblclick\.stop @keydown\.stop/)
   assert.equal(app.match(/@keydown\.enter\.prevent="!\$event\.repeat && handleAssetAction\(asset, true\)"/g)?.length, 2)
+})
+
+
+test('session counters react when a pending connection becomes a live pane', async () => {
+  let resolve
+  const { state } = harness(() => new Promise(done => { resolve = done }))
+  const paneCount = computed(() => state.tabs.value.reduce((count, tab) => count + tab.panes.length, 0))
+  state.handleAssetDoubleClick(asset)
+  assert.equal(paneCount.value, 0)
+  resolve({ id: 'ready-session' })
+  await settle()
+  assert.equal(paneCount.value, 1)
+  assert.equal(state.tabs.value[0].connecting, false)
 })

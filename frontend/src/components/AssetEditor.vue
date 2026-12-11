@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { CheckCircle2, LoaderCircle, PlugZap, X, XCircle } from 'lucide-vue-next'
+import { CheckCircle2, LoaderCircle, PlugZap, X, XCircle, Server, Waypoints, ShieldCheck, Braces, SlidersHorizontal, KeyRound } from 'lucide-vue-next'
+import WorkbenchHeading from './WorkbenchHeading.vue'
 import { model } from '../../wailsjs/go/models'
 import { Assets, DeleteTunnel, SaveAsset, SaveTunnel, TestAsset } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
@@ -98,12 +99,12 @@ interface FormState {
   clearSecret: boolean
 }
 
-const TABS: { key: TabKey; label: string }[] = [
-  { key: 'basic', label: '标准' },
-  { key: 'tunnel', label: '隧道' },
-  { key: 'proxy', label: '代理' },
-  { key: 'env', label: '环境变量' },
-  { key: 'advanced', label: '高级' },
+const TABS: { key: TabKey; label: string; description: string; icon: typeof Server }[] = [
+  { key: 'basic', label: '标准', description: '身份与认证', icon: Server },
+  { key: 'tunnel', label: '隧道', description: '端口转发规则', icon: Waypoints },
+  { key: 'proxy', label: '代理', description: '网络与跳板', icon: ShieldCheck },
+  { key: 'env', label: '环境变量', description: '会话运行环境', icon: Braces },
+  { key: 'advanced', label: '高级', description: '终端与传输', icon: SlidersHorizontal },
 ]
 
 const AUTH_TYPES: { value: string; label: string }[] = [
@@ -699,12 +700,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="modal-backdrop">
-    <div class="modal">
+    <div class="modal studio-dialog connection-dialog" role="dialog" aria-modal="true" aria-label="连接配置">
       <header class="modal-head">
-        <div class="head-title">
-          <h2>{{ title }}</h2>
-          <span v-if="isEdit" class="head-target">{{ form.user || '—' }}@{{ form.host || '—' }}</span>
-        </div>
+        <WorkbenchHeading :title="title" :subtitle="isEdit ? `${form.user || '—'}@${form.host || '—'}` : '配置服务器身份与认证，建立你的下一次连接。'" eyebrow="CONNECTION PROFILE" :icon="Server" />
         <div class="head-side">
           <button class="icon-btn" title="关闭" aria-label="关闭" @click="emit('cancel')">
             <X :size="16" />
@@ -712,24 +710,28 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <div class="tabs-bar">
+      <div class="tabs-bar studio-sidebar">
+        <div class="studio-nav-label">连接配置</div>
         <nav class="tabs" aria-label="连接配置">
           <button
             v-for="item in TABS"
             :key="item.key"
-            class="tab"
+            class="tab studio-nav-button"
             :class="{ active: tab === item.key }"
             :aria-current="tab === item.key ? 'page' : undefined"
             @click="setTab(item.key)"
           >
-            {{ item.label }}
+            <component :is="item.icon" :size="17" /><span><strong>{{ item.label }}</strong><small>{{ item.description }}</small></span>
           </button>
         </nav>
+        <div class="studio-sidebar-note"><KeyRound :size="16" /><strong>凭据留在本机</strong><p>密码和私钥口令由 macOS 钥匙串保管。</p></div>
       </div>
 
       <div class="modal-body">
+        <div class="studio-page-title"><span>{{ TABS.find(item => item.key === tab)?.description }}</span><small>{{ TABS.findIndex(item => item.key === tab) + 1 }} / {{ TABS.length }}</small></div>
         <!-- ---------- 标准 ---------- -->
         <section v-if="tab === 'basic'" class="tab-panel">
+          <section class="studio-section"><div class="studio-section-title"><span>01</span><h3>连接信息</h3><small>给服务器一个易识别的名字</small></div>
           <div class="grid2">
             <label class="field">
               <span class="lbl">名称</span>
@@ -754,6 +756,8 @@ onBeforeUnmount(() => {
             <small>自定义分类可在主界面“新建分类”中创建。</small>
           </label>
 
+          </section>
+          <section class="studio-section"><div class="studio-section-title"><span>02</span><h3>访问与认证</h3><small>指定连接目标与登录方式</small></div>
           <div class="row">
             <label class="field grow">
               <span class="lbl">主机 <em>*</em></span>
@@ -851,6 +855,8 @@ onBeforeUnmount(() => {
             </span>
           </label>
 
+          </section>
+          <section class="studio-section"><div class="studio-section-title"><span>03</span><h3>标记与备注</h3></div>
           <div class="row">
             <label class="field color">
               <span class="lbl">标签颜色</span>
@@ -865,6 +871,7 @@ onBeforeUnmount(() => {
             </label>
           </div>
 
+          </section>
         </section>
 
         <!-- ---------- 隧道 ---------- -->

@@ -59,57 +59,59 @@ let observer: ResizeObserver | null = null
 let lineBuffer = ''
 
 const DARK_THEME = {
-  background: '#080d12',
-  foreground: '#d7dae0',
-  cursor: '#7dd3fc',
-  cursorAccent: '#080d12',
-  selectionBackground: '#2b3644',
+  background: '#090c12',
+  foreground: '#e2e8f0',
+  cursor: '#e2d4b7',
+  cursorAccent: '#090c12',
+  selectionBackground: 'rgba(226, 212, 183, 0.24)',
   black: '#1c1f26',
-  red: '#e06c75',
-  green: '#98c379',
-  yellow: '#e5c07b',
-  blue: '#61afef',
-  magenta: '#c678dd',
-  cyan: '#56b6c2',
-  white: '#dcdfe4',
-  brightBlack: '#5c6370',
-  brightRed: '#e06c75',
-  brightGreen: '#98c379',
-  brightYellow: '#e5c07b',
-  brightBlue: '#61afef',
-  brightMagenta: '#c678dd',
-  brightCyan: '#56b6c2',
+  red: '#f87171',
+  green: '#34d399',
+  yellow: '#fbbf24',
+  blue: '#60a5fa',
+  magenta: '#c084fc',
+  cyan: '#38bdf8',
+  white: '#e2e8f0',
+  brightBlack: '#64748b',
+  brightRed: '#fca5a5',
+  brightGreen: '#6ee7b7',
+  brightYellow: '#fcd34d',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#d8b4fe',
+  brightCyan: '#7dd3fc',
   brightWhite: '#ffffff',
-  scrollbarSliderBackground: 'rgba(148, 163, 184, 0.32)',
-  scrollbarSliderHoverBackground: 'rgba(148, 163, 184, 0.56)',
+  scrollbarSliderBackground: 'rgba(148, 163, 184, 0.28)',
+  scrollbarSliderHoverBackground: 'rgba(148, 163, 184, 0.50)',
   scrollbarSliderActiveBackground: 'rgba(148, 163, 184, 0.72)',
+  overviewRulerBorder: '#00000000',
 }
 
 const LIGHT_THEME = {
-  background: '#fbfcfe',
-  foreground: '#1f2937',
-  cursor: '#1677ff',
-  cursorAccent: '#ffffff',
-  selectionBackground: '#cfe3ff',
+  background: '#f8fbff',
+  foreground: '#16202a',
+  cursor: '#147e52',
+  cursorAccent: '#f8fbff',
+  selectionBackground: 'rgba(20, 126, 82, 0.18)',
   black: '#1f2937',
-  red: '#b42318',
-  green: '#18794e',
-  yellow: '#946200',
-  blue: '#175cd3',
-  magenta: '#8f3f97',
-  cyan: '#087f8c',
-  white: '#475467',
-  brightBlack: '#667085',
-  brightRed: '#d92d20',
-  brightGreen: '#039855',
-  brightYellow: '#b88200',
-  brightBlue: '#1570ef',
-  brightMagenta: '#a647b2',
-  brightCyan: '#0993a3',
-  brightWhite: '#1d2939',
-  scrollbarSliderBackground: 'rgba(100, 116, 139, 0.34)',
-  scrollbarSliderHoverBackground: 'rgba(100, 116, 139, 0.56)',
-  scrollbarSliderActiveBackground: 'rgba(71, 85, 105, 0.72)',
+  red: '#c53c43',
+  green: '#147e52',
+  yellow: '#9a5b04',
+  blue: '#165ecc',
+  magenta: '#8838a8',
+  cyan: '#0e7490',
+  white: '#64748b',
+  brightBlack: '#6b7280',
+  brightRed: '#b42318',
+  brightGreen: '#15803d',
+  brightYellow: '#a16207',
+  brightBlue: '#1d4ed8',
+  brightMagenta: '#9333ea',
+  brightCyan: '#0891b2',
+  brightWhite: '#0f172a',
+  scrollbarSliderBackground: 'rgba(90, 107, 117, 0.24)',
+  scrollbarSliderHoverBackground: 'rgba(90, 107, 117, 0.44)',
+  scrollbarSliderActiveBackground: 'rgba(90, 107, 117, 0.66)',
+  overviewRulerBorder: '#00000000',
 }
 
 function terminalTheme() {
@@ -187,11 +189,16 @@ function onWindowKeydown(event: KeyboardEvent) {
   // SFTP dialogs (especially the online editor) own Cmd/Ctrl+F while open.
   // This listener runs on window capture, so check the DOM before the
   // terminal search can consume the shortcut underneath the dialog.
-  if (document.querySelector('.sftp .overlay')) return
+  if (document.querySelector('.sftp .overlay, body > .overlay')) return
   event.preventDefault()
   event.stopPropagation()
   void openSearch()
 }
+
+let lastSentCols = 0
+let lastSentRows = 0
+let resizeFitTimer: number | null = null
+let resizeSessionTimer: number | null = null
 
 function syncSize() {
   if (!term || !fit) return
@@ -201,7 +208,24 @@ function syncSize() {
     // Hidden pane (display:none) has no measurable size yet.
     return
   }
-  void ResizeSession(props.sessionId, term.cols, term.rows).catch(() => {})
+  const cols = term.cols
+  const rows = term.rows
+  if (cols < 2 || rows < 1 || (cols === lastSentCols && rows === lastSentRows)) return
+  if (resizeSessionTimer !== null) window.clearTimeout(resizeSessionTimer)
+  resizeSessionTimer = window.setTimeout(() => {
+    resizeSessionTimer = null
+    lastSentCols = cols
+    lastSentRows = rows
+    void ResizeSession(props.sessionId, cols, rows).catch(() => {})
+  }, 40)
+}
+
+function scheduleSyncSize() {
+  if (resizeFitTimer !== null) window.clearTimeout(resizeFitTimer)
+  resizeFitTimer = window.setTimeout(() => {
+    resizeFitTimer = null
+    syncSize()
+  }, 95)
 }
 
 /** Send keystrokes to this session, or to every broadcast target at once. */
@@ -402,7 +426,7 @@ onMounted(() => {
   void ReadySession(props.sessionId).catch(() => {})
 
   observer = new ResizeObserver(() => {
-    if (props.active) syncSize()
+    if (props.active) scheduleSyncSize()
   })
   observer.observe(host.value)
 
@@ -487,6 +511,14 @@ onBeforeUnmount(() => {
   searchResultListener?.dispose()
   webglContextLossListener?.dispose()
   observer?.disconnect()
+  if (resizeFitTimer !== null) {
+    window.clearTimeout(resizeFitTimer)
+    resizeFitTimer = null
+  }
+  if (resizeSessionTimer !== null) {
+    window.clearTimeout(resizeSessionTimer)
+    resizeSessionTimer = null
+  }
   host.value?.removeEventListener('paste', onPasteEvent)
   window.removeEventListener('pointerdown', closeContextMenuOnPointer)
   window.removeEventListener('keydown', onWindowKeydown, true)
@@ -643,6 +675,7 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
   <div class="term-wrap">
     <div ref="host" class="term-host" @contextmenu.prevent.stop="openContextMenu" @dragover.capture="onRemotePathDragOver" @drop.capture="onRemotePathDrop"></div>
 
+    <Transition name="glass-popover">
     <section v-if="searchOpen" class="terminal-search" role="search" @keydown="onSearchKeydown">
       <Search :size="15" aria-hidden="true" />
       <input
@@ -670,6 +703,7 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
         <button type="button" :class="{ active: searchWholeWord }" :aria-pressed="searchWholeWord" @click="searchWholeWord = !searchWholeWord">全词</button>
       </div>
     </section>
+    </Transition>
 
     <div v-if="pendingPaste" class="paste-guard">
       <div class="paste-card">
@@ -683,6 +717,7 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
     </div>
 
     <Teleport to="body">
+      <Transition name="glass-popover">
       <section
         v-if="contextMenu"
         ref="contextMenuEl"
@@ -704,6 +739,7 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
           <kbd>⌘V</kbd>
         </button>
       </section>
+      </Transition>
     </Teleport>
   </div>
 </template>
@@ -718,7 +754,7 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
 .term-host {
   width: 100%;
   height: 100%;
-  padding: 8px 3px 5px 10px;
+  padding: 10px 4px 6px 12px;
   background: var(--terminal-bg);
 }
 
@@ -736,9 +772,11 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
   gap: 4px;
   padding: 5px 6px 5px 10px;
   color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 12px;
   box-shadow: var(--shadow-popover);
 }
 

@@ -1,21 +1,23 @@
 <script lang="ts" setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Monitor, Moon, Sun } from 'lucide-vue-next'
+import { Monitor, Moon, Sun, Terminal, MousePointer2, FolderSync, Highlighter, Settings2, X, ShieldCheck } from 'lucide-vue-next'
+import WorkbenchHeading from './WorkbenchHeading.vue'
 import { model } from '../../wailsjs/go/models'
 import { PickLocalDir, SaveSettings, Settings } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
+import { useDropletIndicator } from '../lib/motion'
 
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', settings: model.Settings): void }>()
 
 type TabKey = 'appearance' | 'terminal' | 'interaction' | 'transfer' | 'highlight'
 type ThemeMode = 'system' | 'light' | 'dark'
 
-const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'appearance', label: '样式' },
-  { key: 'terminal', label: '终端' },
-  { key: 'interaction', label: '交互' },
-  { key: 'transfer', label: '传输与日志' },
-  { key: 'highlight', label: '高亮规则' },
+const TABS: Array<{ key: TabKey; label: string; description: string; icon: typeof Monitor }> = [
+  { key: 'appearance', label: '样式', description: '主题与界面', icon: Monitor },
+  { key: 'terminal', label: '终端', description: '字体与输入', icon: Terminal },
+  { key: 'interaction', label: '交互', description: '操作与确认', icon: MousePointer2 },
+  { key: 'transfer', label: '传输与日志', description: '目录与连接默认值', icon: FolderSync },
+  { key: 'highlight', label: '高亮规则', description: '终端文本识别', icon: Highlighter },
 ]
 
 const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; description: string; icon: typeof Monitor }> = [
@@ -26,18 +28,29 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; description: strin
 
 const UI_FONT_OPTIONS = [
   {
-    value: "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    label: '系统默认',
+    value: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', sans-serif",
+    label: '系统默认（Apple 推荐）',
   },
   {
-    value: "'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif",
-    label: '中文无衬线',
+    value: "'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
+    label: '苹方 / 中文无衬线',
   },
   {
-    value: "Menlo, Monaco, 'SFMono-Regular', 'Courier New', monospace",
+    value: '"Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
+    label: '思源无衬线',
+  },
+  {
+    value: "'SF Mono', Menlo, Monaco, 'Courier New', monospace",
     label: '等宽界面',
   },
 ]
+
+const LEGACY_FONT_ALIASES: Record<string, string> = {
+  '"Noto Sans SC", "Source Han Sans SC", sans-serif': UI_FONT_OPTIONS[0].value,
+  "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', sans-serif": UI_FONT_OPTIONS[0].value,
+  "'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif": UI_FONT_OPTIONS[1].value,
+  "Menlo, Monaco, 'SFMono-Regular', 'Courier New', monospace": UI_FONT_OPTIONS[3].value,
+}
 
 const CURSOR_STYLES: Array<{ value: string; label: string }> = [
   { value: 'block', label: '方块 block' },
@@ -60,8 +73,20 @@ const saving = ref(false)
 const error = ref('')
 const logDirPicking = ref(false)
 const sftpDirPicking = ref(false)
+const themeTrackRef = ref<HTMLElement | null>(null)
 
-const form = reactive<model.Settings>(new model.Settings({}))
+const form = reactive<model.Settings>(
+  new model.Settings({
+    theme: 'system',
+    uiFontFamily: UI_FONT_OPTIONS[0].value,
+    enableAnimations: true,
+    showRemoteStats: true,
+  }),
+)
+const { indicatorStyle: themeDropletStyle, flowing: themeFlowing } = useDropletIndicator(
+  themeTrackRef,
+  () => form.theme,
+)
 
 /** Local editable copy of the highlight rules so cancel really discards. */
 const rules = ref<model.HighlightRule[]>([])
@@ -82,7 +107,8 @@ function newRuleId(): string {
 
 function applySettings(src: model.Settings) {
   form.theme = src.theme === 'light' || src.theme === 'dark' ? src.theme : 'system'
-  form.uiFontFamily = src.uiFontFamily || UI_FONT_OPTIONS[0].value
+  const rawUiFont = src.uiFontFamily || ''
+  form.uiFontFamily = LEGACY_FONT_ALIASES[rawUiFont] ?? (rawUiFont || UI_FONT_OPTIONS[0].value)
   form.enableAnimations = src.enableAnimations !== false
   form.fontFamily = src.fontFamily || ''
   form.fontSize = Number(src.fontSize) || 13
@@ -217,29 +243,35 @@ async function submit() {
 
 <template>
   <div class="modal-backdrop">
-    <div class="modal">
+    <div class="modal studio-dialog settings-dialog" role="dialog" aria-modal="true" aria-label="设置">
       <header class="modal-head">
-        <h2>设置</h2>
-        <button class="mini" title="关闭" @click="emit('close')">✕</button>
+        <WorkbenchHeading title="设置" subtitle="让每一次连接，都符合你的工作习惯。" eyebrow="WORKSPACE PREFERENCES" :icon="Settings2" />
+        <button class="mini icon-only" title="关闭" aria-label="关闭设置" @click="emit('close')"><X :size="18" /></button>
       </header>
 
-      <nav class="tabs">
+      <aside class="studio-sidebar"><div class="studio-nav-label">偏好设置</div><nav class="tabs" aria-label="设置分类">
         <button
           v-for="t in TABS"
           :key="t.key"
-          class="tab"
+          class="tab studio-nav-button"
+          :aria-current="tab === t.key ? 'page' : undefined"
           :class="{ active: tab === t.key }"
           @click="tab = t.key"
         >
-          {{ t.label }}
+          <component :is="t.icon" :size="17" /><span><strong>{{ t.label }}</strong><small>{{ t.description }}</small></span>
         </button>
-      </nav>
+      </nav><div class="studio-sidebar-note"><ShieldCheck :size="16" /><strong>本机偏好</strong><p>保存后应用到工作空间。关闭窗口可放弃本次修改。</p></div></aside>
 
-      <div class="modal-body">
+      <div class="modal-body"><div class="studio-page-title"><span>{{ TABS.find(item => item.key === tab)?.description }}</span><small>个人工作空间</small></div>
         <p v-if="loading" class="empty">正在读取设置…</p>
 
         <template v-else-if="tab === 'appearance'">
           <div class="appearance-section">
+            <div class="appearance-preview" :class="`preview-${form.theme}`" aria-label="外观示意图">
+              <div class="appearance-preview-nav"><span></span><i></i><i></i><i></i></div>
+              <div class="appearance-preview-main"><div class="appearance-preview-bar"></div><div class="appearance-preview-cards"><div><span></span><i></i><i></i><i></i></div><div><Terminal :size="24" /></div></div></div>
+              <span class="appearance-preview-caption">{{ THEME_OPTIONS.find(option => option.value === form.theme)?.label }}外观</span>
+            </div>
             <div class="section-heading">
               <strong>界面样式</strong>
               <span>调整后保存即可应用到当前窗口。</span>
@@ -251,7 +283,10 @@ async function submit() {
                   <strong>主题</strong>
                   <small>{{ THEME_OPTIONS.find((option) => option.value === form.theme)?.description }}</small>
                 </span>
-                <div class="theme-segmented" role="radiogroup" aria-label="界面主题">
+                <div ref="themeTrackRef" class="theme-segmented droplet-track" :class="{ 'is-flowing': themeFlowing }" role="radiogroup" aria-label="界面主题">
+                  <span class="droplet-indicator" :style="themeDropletStyle" aria-hidden="true">
+                    <span class="droplet-lens"></span>
+                  </span>
                   <button
                     v-for="option in THEME_OPTIONS"
                     :key="option.value"
@@ -460,7 +495,7 @@ async function submit() {
         <p v-if="error" class="error">{{ error }}</p>
       </div>
 
-      <footer class="modal-foot">
+      <footer class="modal-foot"><span class="studio-foot-note">更改在保存后生效</span>
         <button class="btn ghost" @click="emit('close')">取消</button>
         <button class="btn primary" :disabled="loading || saving" @click="submit">
           {{ saving ? '保存中…' : '保存' }}
@@ -610,34 +645,34 @@ async function submit() {
 .theme-segmented {
   flex: 0 0 auto;
   display: inline-flex;
-  height: 34px;
-  overflow: hidden;
-  padding: 2px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  height: 36px;
+  border-radius: 12px;
 }
 .theme-segmented button {
   min-width: 78px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 0 8px;
+  padding: 0 10px;
   color: var(--muted);
   background: transparent;
   border: 0;
-  border-radius: 4px;
+  border-radius: 9px;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: color 180ms var(--ease-out);
 }
 .theme-segmented button:hover {
   color: var(--text);
 }
 .theme-segmented button.active {
   color: var(--accent);
-  background: var(--panel);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
+  background: transparent;
+  box-shadow: none;
 }
 .switch {
   position: relative;
