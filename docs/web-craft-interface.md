@@ -6,11 +6,12 @@
 
 | 区域 | 设计 | 操作与数据 |
 | --- | --- | --- |
+| 顶栏 | 46px 全宽磨砂顶栏，左侧集成 Logo、版本徽标与侧栏折叠键，右侧收纳会话标签与操作图标 | 为 macOS 交通灯预留 `80px` 左侧空白，保留窗口拖拽区与 1024px 宽度工具栏自适应收敛 |
 | 首页 | 银灰玻璃主卡与翡翠色新建连接卡 | 最近四条连接、保存数量、环境数量均由当前资产计算；点击连接调用已有会话逻辑 |
-| 侧栏 | 260px 紧凑导航，独立的新建按钮 | 保留搜索、分类、导入导出、批量操作与双击连接 |
-| 会话 | 轻量标签、分组工具、身份上下文条 | 显示用户、主机、环境和目录；保留分屏、终端、SFTP 与监控 |
-| 弹窗 | 柔化遮罩、统一边框与圆角 | 沿用现有连接编辑、设置、导入等表单 |
-| 外观 | 浅色翡翠强调，深色香槟钛金强调 | 右上角即时切换，桌面宿主中持久保存；保存失败回退并提示 |
+| 侧栏 | 256px 浮岛玻璃卡片 | 保留搜索、分类、导入导出、批量操作与双击连接 |
+| 会话 | 轻量标签、分组工具、终端舞台与滑出式 SFTP 文件面板 | 支持明暗双色终端、滑动水滴标签与视图切换、指针高光与底栏 Bento 遥测抽屉 |
+| 弹窗 | 双栏 Studio 玻璃面板与柔化遮罩 | 新建连接与设置统一使用左导航 + 右卡片样式；设置页含水滴主题切换器与预览卡片 |
+| 外观 | 浅色翡翠强调，深色香槟钛金强调 | 右上角即时切换并触发视口切换动画，桌面宿主中持久保存；保存失败回退并提示 |
 
 首页底部的导入、快捷命令与偏好设置直接打开对应功能。`⌘K` / `Ctrl+K` 聚焦连接搜索；弹窗与纯终端模式下不拦截。侧栏搜索不影响首页最近连接列表。
 
@@ -38,9 +39,19 @@
 
 ![新建连接](screenshots/web-craft-connection.png)
 
-### 会话与文件面板
+### 会话与文件面板（浅色 / 深色 Bento）
 
 ![会话与文件面板](screenshots/web-craft-session.png)
+
+![深色会话与 Bento 遥测抽屉](screenshots/web-craft-session-dark.png)
+
+### 设置与快捷操作
+
+![设置弹窗](screenshots/web-craft-settings.png)
+
+![快捷命令菜单](screenshots/web-craft-quickcmd.png)
+
+![命令历史](screenshots/web-craft-history.png)
 
 ### 最小桌面窗口
 
@@ -71,7 +82,7 @@ node frontend/tests/workspace-ui.smoke.mjs webkit
 
 - `frontend/src/components/WorkspaceHome.vue`：首页布局与交互。
 - `frontend/src/style.css`：明暗语义变量与基础样式。
-- `frontend/src/workbench.css`：桌面外框、标签、上下文条、弹窗的样式适配。
+- `frontend/src/workbench.css`：桌面外框、顶栏、标签、弹窗与动效的样式适配。
 - `frontend/src/App.vue`：连接入口、主题切换、快捷键及响应式会话状态。
 - `frontend/tests/workspace-ui.smoke.mjs`：隔离浏览器检查与截图。
 
