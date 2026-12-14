@@ -1,0 +1,289 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Build version override (e.g. 0.2.0; defaults to wails.json productVersion)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify tests
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    env:
+      HEXSHELL_SKIP_KEYCHAIN_TEST: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            INPUT_VER="${{ github.event.inputs.version }}"
+            if [[ -n "$INPUT_VER" ]]; then
+              VERSION="${INPUT_VER#v}"
+            else
+              VERSION="$(python3 -c "import json; print(json.load(open('wails.json'))['info']['productVersion'])")"
+            fi
+            TAG="v${VERSION}"
+          fi
+          PRERELEASE="false"
+          if [[ "$VERSION" == *"-"* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION}, tag=${TAG}, prerelease=${PRERELEASE}"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build & test frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          node --test tests/*.test.mjs
+
+      - name: Run Go race tests
+        run: go test -race -count=1 ./...
+
+  package-macos:
+    name: Package (${{ matrix.label }})
+    needs: verify
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin/arm64
+            arch: arm64
+            label: Apple Silicon
+          - platform: darwin/amd64
+            arch: amd64
+            label: Intel x86_64
+          - platform: darwin/universal
+            arch: universal
+            label: Universal
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CGO_LDFLAGS: "-framework UniformTypeIdentifiers"
+      APP_VERSION: ${{ needs.verify.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Sync version into wails.json
+        run: |
+          python3 - <<'PY'
+          import json, os
+          path = "wails.json"
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+          data.setdefault("info", {})["productVersion"] = os.environ["APP_VERSION"]
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+          PY
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Resolve Wails CLI version
+        id: wails
+        run: |
+          WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+          echo "version=${WAILS_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Wails CLI
+        id: wails-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/wails
+          key: ${{ runner.os }}-wails-${{ steps.wails.outputs.version }}-${{ hashFiles('go.mod') }}
+
+      - name: Install Wails CLI
+        if: steps.wails-cache.outputs.cache-hit != 'true'
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@${{ steps.wails.outputs.version }}"
+
+      - name: Build macOS app bundle (${{ matrix.platform }})
+        run: |
+          export PATH="$HOME/go/bin:$PATH"
+          wails build \
+            -platform "${{ matrix.platform }}" \
+            -clean \
+            -trimpath \
+            -m \
+            -nosyncgomod \
+            -s \
+            -skipbindings \
+            -ldflags "-X main.version=${APP_VERSION}"
+          file build/bin/hexshell.app/Contents/MacOS/hexshell
+
+      # Optional Apple Developer ID signing.
+      # When signing secrets are not configured, ad-hoc signing is used so open-source builds work out of the box.
+      - name: Codesign app bundle
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          if [[ -n "$APPLE_CERTIFICATE_P12" && -n "$APPLE_SIGNING_IDENTITY" ]]; then
+            KC_PASS="${KEYCHAIN_PASSWORD:-hexshell-ci-keychain}"
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            CERT_PATH="$RUNNER_TEMP/certificate.p12"
+            echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            rm -f "$CERT_PATH"
+
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" build/bin/hexshell.app
+            codesign --verify --deep --strict --verbose=2 build/bin/hexshell.app
+          else
+            echo "No Apple Developer ID secrets configured; applying ad-hoc signature."
+            codesign --force --deep --sign - build/bin/hexshell.app
+          fi
+
+      - name: Package .zip and .dmg
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          OUT_DIR="$RUNNER_TEMP/dist"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          BASE="HexShell-${APP_VERSION}-macos-${{ matrix.arch }}"
+
+          # Preserve macOS bundle metadata, symlinks, and signatures
+          ditto -c -k --sequesterRsrc --keepParent build/bin/hexshell.app "${OUT_DIR}/${BASE}.zip"
+
+          # Create drag-to-Applications DMG
+          STAGE="$RUNNER_TEMP/dmg-stage-${{ matrix.arch }}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          ditto build/bin/hexshell.app "$STAGE/hexshell.app"
+          ln -s /Applications "$STAGE/Applications"
+
+          DMG_PATH="${OUT_DIR}/${BASE}.dmg"
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "HexShell ${APP_VERSION}" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"; then
+              break
+            fi
+            echo "hdiutil attempt ${attempt} failed; retrying..."
+            sleep 5
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+          done
+          rm -rf "$STAGE"
+
+          if [[ -n "$APPLE_SIGNING_IDENTITY" ]]; then
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
+          fi
+          ls -lh "$OUT_DIR"
+
+      - name: Notarize DMG (optional)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [[ -n "$APPLE_SIGNING_IDENTITY" && -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+            DMG="$RUNNER_TEMP/dist/HexShell-${APP_VERSION}-macos-${{ matrix.arch }}.dmg"
+            xcrun notarytool submit "$DMG" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --wait
+            xcrun stapler staple "$DMG"
+          else
+            echo "Skipping notarization (Apple notarization secrets not configured)."
+          fi
+
+      - name: Upload packaged artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hexshell-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [verify, package-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum HexShell-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: HexShell ${{ needs.verify.outputs.tag }}
+          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-assets/*

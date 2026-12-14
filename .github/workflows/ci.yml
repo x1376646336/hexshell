@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Test & Build (macOS)
+    runs-on: macos-15
+    env:
+      CGO_LDFLAGS: "-framework UniformTypeIdentifiers"
+      HEXSHELL_SKIP_KEYCHAIN_TEST: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Typecheck & build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: node --test tests/*.test.mjs
+
+      - name: Run Go race tests
+        run: go test -race -count=1 ./...
+
+      - name: Resolve Wails CLI version
+        id: wails
+        run: |
+          WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+          echo "version=${WAILS_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Wails CLI
+        id: wails-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/wails
+          key: ${{ runner.os }}-wails-${{ steps.wails.outputs.version }}-${{ hashFiles('go.mod') }}
+
+      - name: Install Wails CLI
+        if: steps.wails-cache.outputs.cache-hit != 'true'
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@${{ steps.wails.outputs.version }}"
+
+      - name: Verify macOS app bundle build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          export PATH="$HOME/go/bin:$PATH"
+          wails build \
+            -platform darwin/arm64 \
+            -clean \
+            -trimpath \
+            -m \
+            -nosyncgomod \
+            -s \
+            -skipbindings
+          test -x build/bin/hexshell.app/Contents/MacOS/hexshell
+          file build/bin/hexshell.app/Contents/MacOS/hexshell
