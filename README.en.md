@@ -408,3 +408,7 @@ Four implementation notes:
 - X11 forwarding, lrzsz / trzsz, and `hex-*` commands are not implemented
 - Split panes open independent SSH sessions to the same asset rather than remote terminal multiplexing (such as `tmux`)
 - Single-instance lock (`com.hexshell.desktop`) keeps one main window active at a time
+
+### License
+
+Licensed under the [Apache License 2.0](LICENSE).

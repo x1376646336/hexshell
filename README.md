@@ -408,3 +408,7 @@ frontend/tests/                        基于 node:test 的前端核心逻辑单
 - X11 转发、lrzsz / trzsz 与 `hex-*` 增强命令暂未实现
 - 分屏本质上是同一资产下的多个独立 SSH 会话，并非远端终端多路复用（如 `tmux`）
 - 单实例锁标识为 `com.hexshell.desktop`，同一时间仅保留一个主窗口
+
+### 开源协议
+
+本项目基于 [Apache License 2.0](LICENSE) 开源。
