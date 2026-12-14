@@ -1,6 +1,16 @@
-# HexShell
-
-[简体中文](README.md) | **English**
+<div align="center">
+  <img src="build/icon-preview.png" alt="HexShell Icon" width="112" height="112" />
+  <h1>HexShell</h1>
+  <p>
+    <a href="README.md">简体中文</a> | <strong>English</strong>
+  </p>
+  <p>
+    <a href="https://github.com/x1376646336/hexshell/actions/workflows/ci.yml"><img src="https://github.com/x1376646336/hexshell/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/x1376646336/hexshell/releases"><img src="https://img.shields.io/github/v/release/x1376646336/hexshell?display_name=tag" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
+    <img src="https://img.shields.io/badge/macOS-13%2B-111827?logo=apple&logoColor=white" alt="macOS 13+" />
+  </p>
+</div>
 
 A lightweight native SSH / SFTP operations workbench for macOS. Manage servers, run multi-pane terminals, tail remote logs, transfer files, manage SSH tunnels, and deploy JAR services in one window.
 
@@ -409,6 +419,8 @@ Four implementation notes:
 - Split panes open independent SSH sessions to the same asset rather than remote terminal multiplexing (such as `tmux`)
 - Single-instance lock (`com.hexshell.desktop`) keeps one main window active at a time
 
-### License
+### Contributing & License
+
+Issues and Pull Requests are welcome — please see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup and verification steps.
 
 Licensed under the [Apache License 2.0](LICENSE).

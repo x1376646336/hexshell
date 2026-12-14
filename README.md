@@ -1,6 +1,16 @@
-# HexShell
-
-**简体中文** | [English](README.en.md)
+<div align="center">
+  <img src="build/icon-preview.png" alt="HexShell Icon" width="112" height="112" />
+  <h1>HexShell</h1>
+  <p>
+    <strong>简体中文</strong> | <a href="README.en.md">English</a>
+  </p>
+  <p>
+    <a href="https://github.com/x1376646336/hexshell/actions/workflows/ci.yml"><img src="https://github.com/x1376646336/hexshell/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/x1376646336/hexshell/releases"><img src="https://img.shields.io/github/v/release/x1376646336/hexshell?display_name=tag" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
+    <img src="https://img.shields.io/badge/macOS-13%2B-111827?logo=apple&logoColor=white" alt="macOS 13+" />
+  </p>
+</div>
 
 macOS 上的轻量级 SSH / SFTP 运维工作台。在一个窗口里管理连接、打开终端、实时看日志、传文件、配置端口转发与一键部署 JAR。
 
@@ -409,6 +419,8 @@ frontend/tests/                        基于 node:test 的前端核心逻辑单
 - 分屏本质上是同一资产下的多个独立 SSH 会话，并非远端终端多路复用（如 `tmux`）
 - 单实例锁标识为 `com.hexshell.desktop`，同一时间仅保留一个主窗口
 
-### 开源协议
+### 参与贡献与开源协议
+
+欢迎提交 Issue 或 Pull Request，开发与自测流程请见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 本项目基于 [Apache License 2.0](LICENSE) 开源。

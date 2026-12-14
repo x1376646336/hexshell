@@ -1,0 +1,26 @@
+name: Feature Request / 功能建议
+description: Suggest an improvement or ops workflow feature / 提出新功能或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / 使用场景与痛点
+      description: Describe the SSH/SFTP/ops workflow you are trying to solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: How would you like this feature to work in HexShell?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or References / 补充参考
+      description: Optional screenshots, mockups, or comparable CLI/GUI behaviors.

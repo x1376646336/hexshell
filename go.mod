@@ -38,5 +38,3 @@ require (
 	github.com/wailsapp/mimetype v1.4.1 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 )
-
-// replace github.com/wailsapp/wails/v2 v2.16.0 => /Users/xuyefang/go/pkg/mod

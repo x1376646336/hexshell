@@ -1,0 +1,52 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug or unexpected behavior in HexShell / 提交程序异常或缺陷
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve HexShell! Please remove any real hostnames, IP addresses, usernames, passwords, or private keys before submitting.
+        感谢反馈！提交前请先脱敏真实主机地址、账号、密码或私钥内容。
+
+  - type: input
+    id: version
+    attributes:
+      label: HexShell Version / 版本
+      placeholder: e.g. v0.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS Version & Architecture / 系统版本与架构
+      placeholder: e.g. macOS 15.2 (Apple Silicon arm64 / Intel x86_64)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Open connection to ...
+        2. Click / run ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs or Screenshots / 脱敏日志或截图
+      description: Optional error messages, screenshots, or sanitized diagnostic JSON.
+      render: text
