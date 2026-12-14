@@ -1,48 +1,93 @@
-<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#10254f"/>
-      <stop offset="0.55" stop-color="#1c56c4"/>
-      <stop offset="1" stop-color="#3d97ff"/>
+    <linearGradient id="bg" x1="120" y1="100" x2="904" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1f1b"/>
+      <stop offset="52%" stop-color="#0a1615"/>
+      <stop offset="100%" stop-color="#080d12"/>
     </linearGradient>
-    <linearGradient id="hex" x1="0.2" y1="0" x2="0.8" y2="1">
-      <stop offset="0" stop-color="#0d2148"/>
-      <stop offset="1" stop-color="#0a1730"/>
+    <linearGradient id="squircleRim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e4faf0" stop-opacity="0.65"/>
+      <stop offset="45%" stop-color="#34d399" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.32"/>
     </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
-      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="hexBody" x1="240" y1="200" x2="784" y2="824" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#173a32"/>
+      <stop offset="50%" stop-color="#0d1c1b"/>
+      <stop offset="100%" stop-color="#091015"/>
     </linearGradient>
-    <filter id="hexShadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="18" stdDeviation="26" flood-color="#04102a" flood-opacity="0.55"/>
+    <linearGradient id="hexRim" x1="250" y1="190" x2="774" y2="834" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d1fae5"/>
+      <stop offset="28%" stop-color="#34d399"/>
+      <stop offset="60%" stop-color="#147e52"/>
+      <stop offset="85%" stop-color="#e2d4b7"/>
+      <stop offset="100%" stop-color="#6ee7b7"/>
+    </linearGradient>
+    <linearGradient id="hexSheen" x1="260" y1="210" x2="640" y2="590" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#a7f3d0" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="cursorFill" x1="528" y1="620" x2="722" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="50%" stop-color="#b7f0d4"/>
+      <stop offset="100%" stop-color="#f3dfc0"/>
+    </linearGradient>
+    <radialGradient id="cursorGlow" cx="625" cy="620" r="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#e2d4b7" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="drop" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#020807" flood-opacity="0.48"/>
     </filter>
-    <filter id="cursorGlow" x="-120%" y="-120%" width="340%" height="340%">
-      <feDropShadow dx="0" dy="0" stdDeviation="18" flood-color="#ffb357" flood-opacity="0.85"/>
+    <filter id="hexShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="26" flood-color="#03120e" flood-opacity="0.72"/>
     </filter>
+    <clipPath id="hexClip">
+      <path d="M477 206 Q512 186 547 206 L755 326 Q790 346 790 386 L790 638 Q790 678 755 698 L547 818 Q512 838 477 818 L269 698 Q234 678 234 638 L234 386 Q234 346 269 326 Z"/>
+    </clipPath>
   </defs>
 
-  <!-- 背景方角（macOS 图标模板：1024 画布、224 圆角） -->
-  <rect x="0" y="0" width="1024" height="1024" rx="224" fill="url(#bg)"/>
-  <rect x="0" y="0" width="1024" height="1024" rx="224" fill="url(#sheen)"/>
-
-  <!-- 六角（HexShell 的 hex）= 终端窗体 -->
-  <g filter="url(#hexShadow)">
-    <polygon
-      points="512,172 806,342 806,682 512,852 218,682 218,342"
-      fill="url(#hex)"
-      stroke="#8fc6ff"
-      stroke-width="16"
-      stroke-linejoin="round"/>
+  <!-- macOS Squircle Base (824x824 centered on 1024x1024 transparent canvas) -->
+  <g filter="url(#drop)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+    <rect x="102" y="102" width="820" height="820" rx="183" stroke="url(#squircleRim)" stroke-width="4"/>
   </g>
 
-  <!-- 提示符 >_ 与光标块 -->
-  <polyline
-    points="343,432 451,532 343,632"
-    fill="none"
-    stroke="#eaf3ff"
+  <!-- Liquid Glass Emerald Hexagon Prism -->
+  <g filter="url(#hexShadow)">
+    <path
+      d="M477 206 Q512 186 547 206 L755 326 Q790 346 790 386 L790 638 Q790 678 755 698 L547 818 Q512 838 477 818 L269 698 Q234 678 234 638 L234 386 Q234 346 269 326 Z"
+      fill="url(#hexBody)"
+    />
+  </g>
+
+  <g clip-path="url(#hexClip)">
+    <path d="M210 180 L820 180 L430 620 L210 510 Z" fill="url(#hexSheen)"/>
+    <circle cx="625" cy="620" r="140" fill="url(#cursorGlow)"/>
+  </g>
+
+  <path
+    d="M477 206 Q512 186 547 206 L755 326 Q790 346 790 386 L790 638 Q790 678 755 698 L547 818 Q512 838 477 818 L269 698 Q234 678 234 638 L234 386 Q234 346 269 326 Z"
+    stroke="url(#hexRim)"
+    stroke-width="28"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M484 242 Q512 226 540 242 L724 348 Q752 364 752 396 L752 628 Q752 660 724 676 L540 782 Q512 798 484 782 L300 676 Q272 660 272 628 L272 396 Q272 364 300 348 Z"
+    stroke="#ffffff"
+    stroke-opacity="0.2"
+    stroke-width="10"
+    stroke-linejoin="round"
+  />
+
+  <!-- Terminal Prompt ">_" -->
+  <path
+    d="M358 398 L478 512 L358 626"
+    stroke="#f2faf8"
     stroke-width="58"
     stroke-linecap="round"
-    stroke-linejoin="round"/>
-  <rect x="487" y="592" width="150" height="46" rx="23" fill="#eaf3ff"/>
-  <rect x="657" y="502" width="58" height="136" rx="18" fill="#ffb357" filter="url(#cursorGlow)"/>
+    stroke-linejoin="round"
+  />
+  <rect x="528" y="586" width="194" height="58" rx="29" fill="url(#cursorFill)"/>
 </svg>

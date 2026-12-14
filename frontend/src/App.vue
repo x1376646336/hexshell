@@ -78,7 +78,7 @@ import WorkspaceHome from './components/WorkspaceHome.vue'
 import LensIntro from './components/LensIntro.vue'
 import ThinkingOrb from './components/ThinkingOrb.vue'
 import type { TabContextDescriptor } from './components/SessionContextMenus.vue'
-import hexShellLogo from './assets/images/hexshell-logo.png'
+import hexShellLogo from './assets/images/hexshell-logo.svg'
 import { resolveViewportCenterOrigin, runThemeTransition, setupPointerEffects, triggerThemeCrossfade, warmupPondRipple } from './lib/motion'
 import { builtInHighlightRules, resolveUiFontFamily, type ResolvedTheme } from './lib/highlightPresets'
 import {

@@ -1,31 +1,75 @@
-<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-  <!-- 侧栏品牌标：与应用图标同源（六角 = 终端窗体），去掉底板以适配小尺寸 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="54" height="62" viewBox="5 1 54 62" fill="none">
   <defs>
-    <linearGradient id="hexg" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#2a6fe0"/>
-      <stop offset="1" stop-color="#1d4fb8"/>
+    <linearGradient id="hexBody" x1="10" y1="6" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14322b"/>
+      <stop offset="48%" stop-color="#0d1b1a"/>
+      <stop offset="100%" stop-color="#090e13"/>
     </linearGradient>
-    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#0a1730" flood-opacity="0.35"/>
-    </filter>
+    <linearGradient id="hexRim" x1="12" y1="6" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d1fae5"/>
+      <stop offset="28%" stop-color="#34d399"/>
+      <stop offset="62%" stop-color="#147e52"/>
+      <stop offset="86%" stop-color="#e2d4b7"/>
+      <stop offset="100%" stop-color="#6ee7b7"/>
+    </linearGradient>
+    <linearGradient id="hexSheen" x1="14" y1="8" x2="42" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#a7f3d0" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="chevronFill" x1="20" y1="22" x2="32" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d6e7e3"/>
+    </linearGradient>
+    <linearGradient id="cursorFill" x1="33" y1="39.5" x2="47.5" y2="39.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="52%" stop-color="#b7f0d4"/>
+      <stop offset="100%" stop-color="#f3dfc0"/>
+    </linearGradient>
+    <radialGradient id="cursorGlow" cx="40.5" cy="39.5" r="11" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#e2d4b7" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="hexClip">
+      <path d="M29.4 5.5 Q32 4 34.6 5.5 L53.2 16.25 Q55.8 17.75 55.8 20.75 L55.8 43.25 Q55.8 46.25 53.2 47.75 L34.6 58.5 Q32 60 29.4 58.5 L10.8 47.75 Q8.2 46.25 8.2 43.25 L8.2 20.75 Q8.2 17.75 10.8 16.25 Z"/>
+    </clipPath>
   </defs>
 
-  <g filter="url(#soft)">
-    <polygon
-      points="512,42 918,277 918,747 512,982 106,747 106,277"
-      fill="url(#hexg)"
-      stroke="#9fd0ff"
-      stroke-width="22"
-      stroke-linejoin="round"/>
+  <!-- Frameless Liquid Glass Hexagon body -->
+  <path
+    d="M29.4 5.5 Q32 4 34.6 5.5 L53.2 16.25 Q55.8 17.75 55.8 20.75 L55.8 43.25 Q55.8 46.25 53.2 47.75 L34.6 58.5 Q32 60 29.4 58.5 L10.8 47.75 Q8.2 46.25 8.2 43.25 L8.2 20.75 Q8.2 17.75 10.8 16.25 Z"
+    fill="url(#hexBody)"
+  />
+
+  <!-- Internal glass sheen & soft emerald-gold cursor ambient glow -->
+  <g clip-path="url(#hexClip)">
+    <path d="M6 4 L58 4 L26 42 L6 32 Z" fill="url(#hexSheen)"/>
+    <circle cx="40.5" cy="39.5" r="11" fill="url(#cursorGlow)"/>
   </g>
 
-  <polyline
-    points="295,410 435,532 295,654"
-    fill="none"
-    stroke="#eaf3ff"
-    stroke-width="84"
+  <!-- Refractive outer & inner bevel strokes -->
+  <path
+    d="M29.4 5.5 Q32 4 34.6 5.5 L53.2 16.25 Q55.8 17.75 55.8 20.75 L55.8 43.25 Q55.8 46.25 53.2 47.75 L34.6 58.5 Q32 60 29.4 58.5 L10.8 47.75 Q8.2 46.25 8.2 43.25 L8.2 20.75 Q8.2 17.75 10.8 16.25 Z"
+    stroke="url(#hexRim)"
+    stroke-width="3.2"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M29.9 8.7 Q32 7.5 34.1 8.7 L50.4 18.1 Q52.5 19.3 52.5 21.7 L52.5 42.3 Q52.5 44.7 50.4 45.9 L34.1 55.3 Q32 56.5 29.9 55.3 L13.6 45.9 Q11.5 44.7 11.5 42.3 L11.5 21.7 Q11.5 19.3 13.6 18.1 Z"
+    stroke="#ffffff"
+    stroke-opacity="0.16"
+    stroke-width="1.1"
+    stroke-linejoin="round"
+  />
+
+  <!-- Crisp terminal chevron ">" & emerald-champagne cursor pill "_" -->
+  <path
+    d="M20.8 23.2 L29.6 32 L20.8 40.8"
+    stroke="url(#chevronFill)"
+    stroke-width="4.9"
     stroke-linecap="round"
-    stroke-linejoin="round"/>
-  <rect x="475" y="600" width="190" height="68" rx="34" fill="#eaf3ff"/>
-  <rect x="695" y="505" width="76" height="163" rx="24" fill="#ffb357"/>
+    stroke-linejoin="round"
+  />
+  <rect x="33.2" y="37" width="14.2" height="5" rx="2.5" fill="url(#cursorFill)"/>
 </svg>
