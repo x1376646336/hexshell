@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 
@@ -73,17 +74,21 @@ func (m *Manager) SFTPCopy(sourceID, destinationID, sourcePath, destinationDir s
 func copyRemoteFile(m *Manager, src, dst *sftp.Client, sourceID, destinationID, transferID string, ctx context.Context, sourcePath, destinationPath string, size int64, overwrite bool) (int64, error) {
 	pr := &transferProgress{meta: model.TransferProgress{ID: transferID, SessionID: sourceID, Name: path.Base(sourcePath), Direction: "copy", SrcPath: sourcePath, DstPath: destinationPath, Total: size}, emit: m.emitTransfer, ctx: ctx}
 	pr.flush()
-	if !overwrite {
-		if _, err := dst.Stat(destinationPath); err == nil {
+	var existingMode os.FileMode
+	var hasExistingMode bool
+	if info, err := dst.Stat(destinationPath); err == nil {
+		if !overwrite {
 			return 0, fmt.Errorf("目标已存在 %s", destinationPath)
 		}
+		existingMode = info.Mode().Perm()
+		hasExistingMode = true
 	}
 	in, err := src.Open(sourcePath)
 	if err != nil {
 		return 0, fmt.Errorf("打开源文件失败: %w", err)
 	}
 	defer in.Close()
-	tmp := destinationPath + ".part"
+	tmp := remoteTempPath(destinationPath)
 	out, err := dst.Create(tmp)
 	if err != nil {
 		return 0, fmt.Errorf("创建目标文件失败: %w", err)
@@ -107,10 +112,10 @@ func copyRemoteFile(m *Manager, src, dst *sftp.Client, sourceID, destinationID, 
 		_ = dst.Remove(tmp)
 		return written, err
 	}
-	if overwrite {
-		_ = dst.Remove(destinationPath)
+	if hasExistingMode {
+		_ = dst.Chmod(tmp, existingMode)
 	}
-	if err := dst.Rename(tmp, destinationPath); err != nil {
+	if err := atomicReplaceRemoteFile(dst, tmp, destinationPath, overwrite); err != nil {
 		_ = dst.Remove(tmp)
 		return written, fmt.Errorf("重命名目标临时文件失败: %w", err)
 	}

@@ -2,6 +2,7 @@ package sshx
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
+
+	"hexshell/internal/model"
 )
 
 // bufferedConn preserves bytes already read into the header reader.
@@ -22,10 +25,23 @@ type bufferedConn struct {
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 // dialHTTPProxy performs an HTTP CONNECT tunnel, optionally with basic auth.
-// It serves both the http and https proxy methods.
+// When Method is ProxyHTTPS it establishes TLS to the proxy server before
+// sending CONNECT.
 func dialHTTPProxy(cfg ProxyConfig, target string, timeout time.Duration) (net.Conn, error) {
 	addr := hostPort(cfg.Host, cfg.Port)
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	var (
+		conn net.Conn
+		err  error
+	)
+	if cfg.Method == model.ProxyHTTPS {
+		dialer := &net.Dialer{Timeout: timeout}
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
+			ServerName: cfg.Host,
+			MinVersion: tls.VersionTLS12,
+		})
+	} else {
+		conn, err = net.DialTimeout("tcp", addr, timeout)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("连接代理 %s: %w", addr, err)
 	}

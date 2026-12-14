@@ -57,6 +57,9 @@ const now = ref(Date.now())
 /** Two-step delete confirmation: the tunnel id awaiting the second click. */
 const confirmDeleteId = ref('')
 const busyTunnelId = ref('')
+const confirmingTunnel = computed<model.Tunnel | null>(() =>
+  tunnels.value.find((t) => t.id === confirmDeleteId.value) ?? null,
+)
 
 /** Editor state; null closes the inline editor. */
 const editorOpen = ref(false)
@@ -470,8 +473,8 @@ function typeBadgeClass(type: string): string {
 </script>
 
 <template>
-  <div class="modal-backdrop">
-    <div class="modal">
+  <div class="modal-backdrop tunnel-manager-backdrop">
+    <div class="modal tunnel-manager-modal">
       <header class="modal-head">
         <div class="modal-title-wrap">
           <span class="modal-icon"><Share2 :size="25" /></span>
@@ -516,24 +519,15 @@ function typeBadgeClass(type: string): string {
                   <td class="mono">{{ t.bindIp || '127.0.0.1' }}:{{ t.bindPort }}</td>
                   <td class="arrow"><ArrowRight :size="15" /></td>
                   <td class="mono">{{ targetLabel(t) }}</td>
-                  <td>
-                    <span class="state-dot" :class="stateOf(t.id)"></span><span class="state" :class="stateOf(t.id)">{{ stateLabel(t.id) }}</span>
+                  <td class="state-cell">
+                    <span class="state" :class="stateOf(t.id)"><span class="state-dot" :class="stateOf(t.id)"></span>{{ stateLabel(t.id) }}</span>
                   </td>
                   <td class="runtime">{{ runtimeLabel(t.id) }}</td>
                   <td class="actions">
-                    <button class="switch" :class="{ on: stateOf(t.id) === 'running' }" :disabled="busyTunnelId === t.id || !sessionId" :aria-label="stateOf(t.id) === 'running' ? '停止转发' : '启动转发'" @click="stateOf(t.id) === 'running' ? stop(t) : start(t)"><span></span></button>
-                    <button class="icon-action" title="编辑" @click="openEdit(t)"><Pencil :size="15" /></button>
-                    <button class="icon-action danger" title="删除" @click="askDelete(t.id)"><Trash2 :size="15" /></button>
-                  </td>
-                </tr>
-                <tr v-if="confirmDeleteId === t.id" class="confirm-row">
-                  <td colspan="8">
-                    <div class="confirm">
-                      <span>确定删除隧道「{{ t.name || t.id }}」？正在运行的转发会先停止。</span>
-                      <div class="confirm-actions">
-                        <button class="btn ghost" @click="confirmDeleteId = ''">取消</button>
-                        <button class="btn danger" :disabled="busyTunnelId === t.id" @click="doDelete(t)">{{ busyTunnelId === t.id ? '删除中…' : '确认删除' }}</button>
-                      </div>
+                    <div class="actions-inner">
+                      <button class="switch" :class="{ on: stateOf(t.id) === 'running' }" :disabled="busyTunnelId === t.id || !sessionId" :aria-label="stateOf(t.id) === 'running' ? '停止转发' : '启动转发'" @click="stateOf(t.id) === 'running' ? stop(t) : start(t)"><span></span></button>
+                      <button class="icon-action" title="编辑" @click="openEdit(t)"><Pencil :size="15" /></button>
+                      <button class="icon-action danger" title="删除" @click="askDelete(t.id)"><Trash2 :size="15" /></button>
                     </div>
                   </td>
                 </tr>
@@ -603,6 +597,40 @@ function typeBadgeClass(type: string): string {
         <button class="btn ghost" @click="emit('close')">关闭</button>
       </footer>
     </div>
+
+    <Teleport to="body">
+      <div v-if="confirmingTunnel" class="tunnel-confirm-overlay" @click.self="confirmDeleteId = ''">
+        <section class="tunnel-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="tunnel-confirm-title">
+          <header class="tunnel-confirm-head">
+            <span class="tunnel-confirm-icon"><Trash2 :size="18" /></span>
+            <span class="tunnel-confirm-titles">
+              <strong id="tunnel-confirm-title">删除端口转发规则</strong>
+              <small>{{ typeDisplayLabel(confirmingTunnel.type) }}</small>
+            </span>
+            <button class="close-btn" title="关闭" aria-label="取消删除" @click="confirmDeleteId = ''"><X :size="15" /></button>
+          </header>
+
+          <div class="tunnel-confirm-body">
+            <div class="tunnel-confirm-pill">
+              <component :is="typeIcon(confirmingTunnel.type)" :size="14" />
+              <span class="mono">{{ confirmingTunnel.bindIp || '127.0.0.1' }}:{{ confirmingTunnel.bindPort }}</span>
+              <ArrowRight :size="13" />
+              <span class="mono">{{ targetLabel(confirmingTunnel) }}</span>
+            </div>
+            <p class="tunnel-confirm-text">
+              确定删除隧道「{{ confirmingTunnel.name || `${confirmingTunnel.bindIp || '127.0.0.1'}:${confirmingTunnel.bindPort}` }}」吗？如果该转发正在运行，将会先自动停止。
+            </p>
+          </div>
+
+          <footer class="tunnel-confirm-actions">
+            <button class="btn tunnel-confirm-cancel" :disabled="busyTunnelId === confirmingTunnel.id" @click="confirmDeleteId = ''">取消</button>
+            <button class="btn tunnel-confirm-danger" :disabled="busyTunnelId === confirmingTunnel.id" @click="doDelete(confirmingTunnel)">
+              {{ busyTunnelId === confirmingTunnel.id ? '删除中…' : '确认删除' }}
+            </button>
+          </footer>
+        </section>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -610,11 +638,16 @@ function typeBadgeClass(type: string): string {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: var(--modal-overlay);
+  background: rgba(15, 23, 42, 0.24);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 42;
+}
+:global(:root[data-theme='dark'] .tunnel-manager-backdrop) {
+  background: rgba(4, 7, 12, 0.56);
 }
 .modal {
   width: 880px;
@@ -622,11 +655,24 @@ function typeBadgeClass(type: string): string {
   height: min(680px, calc(100vh - 40px));
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow-popover);
+  background: rgba(248, 251, 254, 0.86);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 24px 60px rgba(15, 23, 42, 0.18),
+    0 4px 14px rgba(15, 23, 42, 0.08);
   overflow: hidden;
+}
+:global(:root[data-theme='dark'] .tunnel-manager-modal) {
+  background: rgba(22, 27, 36, 0.86);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 28px 68px rgba(0, 0, 0, 0.58),
+    0 4px 16px rgba(0, 0, 0, 0.34);
 }
 .modal-head {
   flex: 0 0 auto;
@@ -799,9 +845,10 @@ table.tunnels {
 }
 table.tunnels th:first-child,
 table.tunnels td.index {
-  width: 28px;
+  width: 34px;
   color: var(--muted);
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 table.tunnels th:nth-child(4),
 table.tunnels td.arrow {
@@ -809,19 +856,46 @@ table.tunnels td.arrow {
   color: var(--muted);
   text-align: center;
 }
+table.tunnels th:nth-child(7),
+table.tunnels td.runtime {
+  width: 92px;
+  text-align: left;
+}
+table.tunnels th:last-child,
+table.tunnels td.actions {
+  width: 118px;
+  text-align: right;
+}
 table.tunnels th {
   text-align: left;
   font-weight: 500;
   color: var(--muted);
   font-size: 11px;
-  padding: 6px 8px;
+  padding: 9px 10px;
+  background: rgba(15, 23, 42, 0.025);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
+:global(:root[data-theme='dark'] table.tunnels th) {
+  background: rgba(255, 255, 255, 0.03);
+}
 table.tunnels td {
-  padding: 8px;
+  padding: 10px;
   border-bottom: 1px solid var(--border);
-  vertical-align: top;
+  vertical-align: middle;
+}
+table.tunnels tbody tr:last-child td {
+  border-bottom: 0;
+}
+table.tunnels tbody tr:not(.confirm-row):hover td {
+  background: rgba(37, 118, 91, 0.04);
+}
+:global(:root[data-theme='dark'] table.tunnels tbody tr:not(.confirm-row):hover td) {
+  background: rgba(255, 255, 255, 0.03);
+}
+table.tunnels td.arrow svg {
+  display: inline-block;
+  vertical-align: middle;
 }
 tr.disabled .name,
 tr.disabled .mono {
@@ -862,42 +936,54 @@ tr.disabled .mono {
   font-size: 11.5px;
 }
 .state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
+  font-weight: 500;
   border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 1px 6px;
+  border-radius: 999px;
+  padding: 2px 8px;
   color: var(--muted);
   white-space: nowrap;
 }
 .state-dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--muted);
-  vertical-align: middle;
+  flex: 0 0 6px;
 }
-.state-dot.running { background: var(--ok); }
+.state-dot.running {
+  background: var(--ok);
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.55);
+}
 .state-dot.error { background: var(--danger); }
 .runtime {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   color: var(--muted-strong);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .state.running {
   color: var(--ok);
-  border-color: var(--success-border);
+  background: rgba(34, 197, 94, 0.09);
+  border-color: rgba(34, 197, 94, 0.28);
 }
 .state.error {
   color: var(--danger);
+  background: rgba(239, 68, 68, 0.09);
   border-color: var(--danger-border);
 }
 .actions {
   white-space: nowrap;
   text-align: right;
+}
+.actions-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 .switch {
   position: relative;
@@ -928,12 +1014,11 @@ tr.disabled .mono {
   display: inline-grid;
   width: 28px;
   height: 28px;
-  margin-left: 4px;
   place-items: center;
   color: var(--muted-strong);
   background: transparent;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 7px;
   cursor: pointer;
 }
 .icon-action:hover { color: var(--text); background: var(--surface-hover); }
@@ -1085,10 +1170,196 @@ tr.disabled .mono {
   padding: 10px 20px;
 }
 .rules-card {
+  flex: 0 0 auto;
   overflow: hidden;
-  border: 1px solid #e3eaf4;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.56);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.tunnel-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+}
+:global(:root[data-theme='dark'] .tunnel-confirm-overlay) {
+  background: rgba(4, 7, 12, 0.58);
+}
+
+.tunnel-confirm-dialog {
+  width: min(420px, 92vw);
+  overflow: hidden;
+  border-radius: 16px;
+  background: rgba(248, 251, 254, 0.88);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 24px 60px rgba(15, 23, 42, 0.2),
+    0 4px 14px rgba(15, 23, 42, 0.08);
+  animation: tunnelConfirmIn 200ms cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+:global(:root[data-theme='dark'] .tunnel-confirm-dialog) {
+  background: rgba(22, 27, 36, 0.88);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 28px 68px rgba(0, 0, 0, 0.58),
+    0 4px 16px rgba(0, 0, 0, 0.34);
+}
+
+.tunnel-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 18px 13px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+}
+:global(:root[data-theme='dark'] .tunnel-confirm-head) {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.tunnel-confirm-icon {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  display: grid;
+  place-items: center;
   border-radius: 10px;
-  background: var(--panel);
+  color: #d93838;
+  background: linear-gradient(155deg, rgba(239, 68, 68, 0.18), rgba(220, 38, 38, 0.07));
+  border: 1px solid rgba(239, 68, 68, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+:global(:root[data-theme='dark'] .tunnel-confirm-icon) {
+  color: #ff7b7b;
+  background: linear-gradient(155deg, rgba(248, 113, 113, 0.22), rgba(220, 38, 38, 0.1));
+  border-color: rgba(248, 113, 113, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.tunnel-confirm-titles {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tunnel-confirm-titles strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.tunnel-confirm-titles small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.tunnel-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 15px 18px 16px;
+}
+
+.tunnel-confirm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: var(--text);
+  font-size: 12px;
+  overflow: hidden;
+}
+:global(:root[data-theme='dark'] .tunnel-confirm-pill) {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.tunnel-confirm-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.tunnel-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px 15px;
+  background: rgba(15, 23, 42, 0.025);
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+:global(:root[data-theme='dark'] .tunnel-confirm-actions) {
+  background: rgba(255, 255, 255, 0.025);
+  border-top-color: rgba(255, 255, 255, 0.07);
+}
+
+.btn.tunnel-confirm-cancel {
+  min-width: 72px;
+  height: 32px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: var(--text);
+  font-weight: 500;
+}
+.btn.tunnel-confirm-cancel:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.94);
+}
+:global(:root[data-theme='dark'] .btn.tunnel-confirm-cancel) {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+:global(:root[data-theme='dark'] .btn.tunnel-confirm-cancel:hover:not(:disabled)) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.btn.tunnel-confirm-danger {
+  min-width: 88px;
+  height: 32px;
+  border-radius: 9px;
+  color: #ffffff;
+  font-weight: 600;
+  border: 1px solid rgba(220, 38, 38, 0.65);
+  background: linear-gradient(180deg, #ef5350 0%, #d93636 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 12px rgba(217, 54, 54, 0.28);
+}
+.btn.tunnel-confirm-danger:hover:not(:disabled) {
+  color: #ffffff;
+  background: linear-gradient(180deg, #f25f5c 0%, #df3d3d 100%);
+  border-color: rgba(220, 38, 38, 0.78);
+}
+
+@keyframes tunnelConfirmIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+:global(:root[data-theme='dark'] .rules-card) {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.035);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .table-empty {
   padding: 32px 16px;

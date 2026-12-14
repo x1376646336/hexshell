@@ -15,6 +15,35 @@
   gap: 10px;
 }
 
+/* Session Focus Mode: calm light-mode ambient bleed and reclaim terminal columns */
+.app.has-sessions .workspace-shell {
+  padding: 8px;
+  gap: 8px;
+}
+.app.has-sessions .main {
+  gap: 8px;
+}
+.app.has-sessions .sidebar,
+.app.has-sessions .panes,
+.app.has-sessions .sftp-dock .right-panel {
+  border-radius: 16px;
+}
+.app.has-sessions.sidebar-collapsed .sidebar {
+  margin-right: -8px;
+}
+:root[data-theme='light'] .app.has-sessions .app-ambient-mesh {
+  opacity: 0.34;
+  filter: blur(44px) saturate(0.55);
+  transition: opacity 320ms var(--ease-out), filter 320ms var(--ease-out);
+}
+:root[data-theme='light'] .app.has-sessions .sidebar,
+:root[data-theme='light'] .app.has-sessions .sftp-dock .right-panel {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.80) 0%, rgba(246, 250, 254, 0.64) 100%);
+}
+:root[data-theme='light'] .app.has-sessions > .session-tabs {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.82) 0%, rgba(246, 250, 254, 0.66) 100%);
+}
+
 .app .sidebar {
   width: 256px;
   min-width: 256px;
@@ -280,6 +309,15 @@
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
+.app .asset.selected.env-prod {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 46%, transparent);
+}
+.app .asset.selected.env-prod .asset-terminal-icon {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
 .app .asset-terminal-icon {
   display: grid;
   place-items: center;
@@ -390,7 +428,11 @@
   min-width: 12px;
 }
 .app .session-tabs .tab {
-  min-width: 136px;
+  flex: 0 0 198px;
+  width: 198px;
+  min-width: 148px;
+  gap: 6px;
+  padding: 0 7px 0 9px;
   border-radius: 10px;
   border: 1px solid transparent;
   background: var(--surface-tab);
@@ -419,6 +461,36 @@
 .app .session-tabs .tab.active .tab-title {
   color: var(--accent);
   font-weight: 600;
+}
+.app .session-tabs .tab.env-prod.active {
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--glass-stroke));
+}
+.app .session-tabs .tab.env-prod.active .tab-title {
+  color: var(--danger);
+}
+.app .session-tabs .tab-env-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.35;
+}
+.app .session-tabs .tab-env-badge.env-prod {
+  color: var(--danger-text);
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 36%, transparent);
+}
+.app .session-tabs .tab-env-badge.env-test {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+  border: 1px solid color-mix(in srgb, var(--warning) 34%, transparent);
+}
+.app .session-tabs .tab-env-badge.env-dev {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .app .tab-empty {
   display: flex;
@@ -470,34 +542,42 @@
   gap: 0;
 }
 .app.has-sessions .panes {
-  border-radius: 20px;
+  border-radius: 16px;
   border: 1px solid var(--terminal-border);
   box-shadow: var(--terminal-shadow);
   overflow: hidden;
   background: var(--surface-terminal);
+}
+.app.has-sessions .panes.env-prod {
+  border-color: color-mix(in srgb, var(--danger) 36%, var(--terminal-border));
+}
+.app.has-sessions .panes.env-prod::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 8;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--danger) 0%, color-mix(in srgb, var(--danger) 72%, #f59e0b) 100%);
+}
+.app.has-sessions .panes.env-test::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 8;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--warning) 75%, transparent);
 }
 .app:not(.has-sessions) .panes {
   border-radius: 20px;
   background: transparent;
   border: 0;
   box-shadow: none;
-}
-.app .pane.glass-specular::after {
-  z-index: 6;
-  background: radial-gradient(
-    260px circle at var(--gx, 50%) var(--gy, 50%),
-    rgba(108, 168, 232, 0.12) 0%,
-    rgba(84, 202, 162, 0.065) 42%,
-    transparent 74%
-  );
-}
-:root[data-theme='dark'] .app .pane.glass-specular::after {
-  background: radial-gradient(
-    260px circle at var(--gx, 50%) var(--gy, 50%),
-    rgba(226, 212, 183, 0.105) 0%,
-    rgba(108, 168, 232, 0.04) 44%,
-    transparent 74%
-  );
 }
 
 .app .sftp-dock {
@@ -514,7 +594,7 @@
   width: 100%;
   min-width: 0;
   max-width: none;
-  border-radius: 20px;
+  border-radius: 16px;
   border: 1px solid var(--glass-stroke);
   background: var(--glass-fill);
   box-shadow: var(--glass-shadow);
@@ -701,8 +781,11 @@
 .app .modal,
 .app .deploy-dialog,
 .app .small-modal {
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
   border-radius: 20px;
-  border-color: var(--glass-stroke);
   box-shadow: var(--shadow-popover);
 }
 .app .modal-head,
@@ -717,6 +800,20 @@
 .app .modal .field select,
 .app .modal .field textarea {
   border-radius: 9px;
+}
+.app .modal select,
+.app .small-modal select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 13px 13px;
+}
+:root[data-theme='dark'] .app .modal select,
+:root[data-theme='dark'] .app .small-modal select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 .app .modal-foot {
   background: var(--surface-subtle);
@@ -772,6 +869,7 @@
   color: var(--muted);
 }
 .app .modal-backdrop .studio-dialog .studio-sidebar .tabs {
+  position: relative;
   flex: 0 0 auto;
   width: 100%;
   height: auto;
@@ -786,8 +884,57 @@
   background: transparent;
   overflow: visible;
 }
+.app .modal-backdrop .studio-dialog .studio-sidebar .studio-nav-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 11px;
+  will-change: transform, width, height, opacity;
+  transition:
+    transform 340ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    width 280ms var(--ease-out),
+    height 280ms var(--ease-out),
+    opacity 180ms ease;
+}
+.app .modal-backdrop .studio-dialog .studio-sidebar .studio-nav-lens {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  border: 1px solid var(--glass-stroke);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.46) 56%, rgba(214, 236, 255, 0.44) 100%);
+  box-shadow:
+    0 5px 14px rgba(15, 32, 48, 0.09),
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.96),
+    inset 0 -2px 4px rgba(108, 168, 232, 0.14);
+  transition: transform 280ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+.app .modal-backdrop .studio-dialog .studio-sidebar .studio-nav-lens::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #34c794 0%, #1b7e5d 100%);
+  box-shadow: 0 0 8px rgba(40, 184, 134, 0.45);
+}
+.app .modal-backdrop .studio-dialog .studio-sidebar .tabs.is-flowing .studio-nav-lens {
+  animation: studioNavLiquidPulse 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+:root[data-theme='dark'] .app .modal-backdrop .studio-dialog .studio-sidebar .studio-nav-lens {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.06) 56%, rgba(226, 212, 183, 0.12) 100%);
+  box-shadow:
+    0 5px 14px rgba(0, 0, 0, 0.34),
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.24);
+}
 .app .modal-backdrop .studio-dialog .studio-sidebar .tab.studio-nav-button {
   position: relative;
+  z-index: 1;
   flex: 0 0 auto;
   width: 100%;
   height: auto;
@@ -834,13 +981,50 @@
     0 5px 14px rgba(0, 0, 0, 0.34),
     inset 0 1.5px 1.5px rgba(255, 255, 255, 0.24);
 }
+/* When the sliding Liquid Glass indicator is active, let the indicator own the glass surface. */
+.app .modal-backdrop .studio-dialog .studio-sidebar .tabs.has-nav-indicator .tab.studio-nav-button.active,
+:root[data-theme='dark'] .app .modal-backdrop .studio-dialog .studio-sidebar .tabs.has-nav-indicator .tab.studio-nav-button.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
 .app .modal-backdrop .studio-dialog .studio-nav-button > svg {
   flex: 0 0 auto;
   color: var(--muted);
-  transition: color 180ms var(--ease-out);
+  transition: color 200ms var(--ease-out), transform 240ms cubic-bezier(0.22, 1.35, 0.36, 1);
 }
 .app .modal-backdrop .studio-dialog .studio-nav-button.active > svg {
   color: var(--accent);
+  transform: scale(1.06);
+}
+@keyframes studioNavLiquidPulse {
+  0% { transform: scale(1, 1); }
+  42% { transform: scale(0.985, 1.045); }
+  100% { transform: scale(1, 1); }
+}
+
+/* Smooth panel switch transition inside Studio dialogs */
+.studio-panel-enter-active {
+  transition: opacity 190ms cubic-bezier(0.22, 0.61, 0.36, 1), transform 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.studio-panel-leave-active {
+  transition: opacity 95ms ease-out, transform 95ms ease-out;
+}
+.studio-panel-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.studio-panel-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+
+:root[data-motion='reduced'] .app .modal-backdrop .studio-dialog .studio-sidebar .studio-nav-indicator,
+:root[data-motion='reduced'] .app .modal-backdrop .studio-dialog .studio-sidebar .tabs.is-flowing .studio-nav-lens,
+:root[data-motion='reduced'] .studio-panel-enter-active,
+:root[data-motion='reduced'] .studio-panel-leave-active {
+  transition: none !important;
+  animation: none !important;
 }
 .app .modal-backdrop .studio-dialog .studio-nav-button > span {
   min-width: 0;
@@ -1163,15 +1347,18 @@
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 860px) {
   .app .sftp-dock {
     position: absolute;
-    inset: auto 0 0 auto;
-    width: min(88vw, 420px);
+    inset: 0 0 0 auto;
+    width: min(86vw, 420px);
     min-width: 0;
     max-width: 100%;
-    height: 62%;
-    z-index: 4;
+    height: 100%;
+    z-index: 6;
+  }
+  .app .sftp-dock .panel-splitter {
+    display: none;
   }
   .app .sftp-dock .right-panel {
     background: var(--glass-fill-strong);
@@ -1185,15 +1372,16 @@
   }
   .sftp-dock-enter-from,
   .sftp-dock-leave-to {
-    width: min(88vw, 420px) !important;
+    width: min(86vw, 420px) !important;
     transform: translateX(28px);
     opacity: 0;
   }
 }
 
 @media (max-width: 1100px) {
-  .app .session-tools { gap: 0; }
-  .app .session-tools .window-tool { width: 28px; flex-basis: 28px; }
+  .app .session-tools { gap: 1px; }
+  .app .session-tools .window-tool:not(.is-pill) { width: 28px; flex-basis: 28px; }
+  .app .session-tools .window-tool.is-pill { padding: 0 7px; font-size: 10.5px; }
   .app > .session-tabs { padding-right: 10px; }
 }
 @media (max-width: 720px) {
@@ -1217,15 +1405,200 @@
   .workspace-tab-label { display: none; }
 }
 
-/* Light <-> Dark Theme View Transition & Multi-Surface Crossfade */
+/* Light <-> Dark Theme Water-Droplet View Transition & Multi-Surface Crossfade */
 html.theme-view-transition::view-transition-old(root),
 html.theme-view-transition::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
 }
 html.theme-view-transition::view-transition-new(root) {
-  z-index: 9999;
+  z-index: 9998;
 }
+html.theme-view-transition::view-transition-group(theme-water-stage) {
+  animation: none;
+  z-index: 10000;
+}
+html.theme-view-transition::view-transition-old(theme-water-stage) {
+  display: none;
+}
+html.theme-view-transition::view-transition-new(theme-water-stage) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+.theme-pond-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  z-index: 99999;
+  pointer-events: none;
+  display: block;
+  contain: strict;
+  will-change: contents;
+  transform: translateZ(0);
+}
+
+/* Top-right transfer toolbar button & running task badge */
+.transfer-toolbar-btn {
+  position: relative;
+}
+.transfer-toolbar-btn.has-running {
+  color: var(--accent) !important;
+  background: rgba(37, 118, 91, 0.12) !important;
+}
+.transfer-toolbar-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+  background: linear-gradient(180deg, #2bb686 0%, #1b7e5d 100%);
+  box-shadow:
+    0 2px 6px rgba(27, 126, 93, 0.42),
+    0 0 0 1.5px var(--chrome-bg, #ffffff);
+  animation: transferBadgeAppear 220ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+.transfer-toolbar-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.72;
+}
+@keyframes transferBadgeAppear {
+  from {
+    transform: scale(0.5);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.theme-water-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  pointer-events: none;
+  overflow: hidden;
+  view-transition-name: theme-water-stage;
+}
+
+.theme-water-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.theme-water-halo {
+  position: absolute;
+  left: var(--water-x, 50%);
+  top: var(--water-y, 50%);
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.35);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.theme-water-to-dark .theme-water-halo {
+  background: radial-gradient(
+    circle,
+    rgba(28, 66, 118, 0.36) 0%,
+    rgba(64, 134, 212, 0.2) 44%,
+    rgba(64, 134, 212, 0) 74%
+  );
+  filter: blur(8px);
+}
+
+.theme-water-to-light .theme-water-halo {
+  background: radial-gradient(
+    circle,
+    rgba(232, 244, 255, 0.44) 0%,
+    rgba(138, 198, 255, 0.22) 46%,
+    rgba(138, 198, 255, 0) 74%
+  );
+  filter: blur(8px);
+}
+
+.theme-water-droplet {
+  position: absolute;
+  left: var(--water-x, 50%);
+  top: var(--water-y, 50%);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.16);
+  opacity: 0;
+  will-change: transform, opacity, filter;
+}
+
+.theme-water-droplet::before {
+  content: '';
+  position: absolute;
+  inset: 3px 6px 14px 5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 32%, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0) 72%);
+  transform: rotate(-18deg);
+}
+
+.theme-water-droplet::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.48);
+}
+
+.theme-water-to-dark .theme-water-droplet {
+  background: radial-gradient(
+    circle at 34% 30%,
+    rgba(138, 202, 255, 0.9) 0%,
+    rgba(36, 86, 152, 0.92) 38%,
+    rgba(12, 18, 28, 0.96) 100%
+  );
+  box-shadow:
+    0 6px 22px rgba(9, 14, 24, 0.42),
+    0 0 0 1px rgba(132, 196, 255, 0.28),
+    inset 0 -5px 10px rgba(72, 154, 245, 0.34);
+}
+
+.theme-water-to-light .theme-water-droplet {
+  background: radial-gradient(
+    circle at 34% 30%,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(218, 238, 255, 0.94) 44%,
+    rgba(146, 196, 246, 0.88) 100%
+  );
+  box-shadow:
+    0 6px 24px rgba(154, 210, 255, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.56),
+    inset 0 -4px 10px rgba(84, 152, 232, 0.28);
+}
+
 html.theme-switching .app,
 html.theme-switching .app .sidebar,
 html.theme-switching .app > .session-tabs,

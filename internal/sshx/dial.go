@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,7 +234,33 @@ func replaceKnownHost(path, hostname string, key ssh.PublicKey) error {
 		kept = append(kept, trimmed)
 	}
 	kept = append(kept, knownhosts.Line([]string{normalized}, key))
-	return os.WriteFile(path, []byte(strings.Join(kept, "\n")+"\n"), 0o600)
+	data := []byte(strings.Join(kept, "\n") + "\n")
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "known_hosts-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 // buildAuth turns the resolved credentials into SSH auth methods. The returned
@@ -327,6 +354,10 @@ func expandHome(p string) string {
 // following the configured proxy method (including an SSH bastion).
 func dialFunc(cfg Config, jumpRec **ssh.Client) (func() (net.Conn, error), error) {
 	timeout := timeoutOrDefault(cfg.Timeout)
+	proxyTimeout := timeout
+	if cfg.Proxy.Timeout > 0 {
+		proxyTimeout = timeoutOrDefault(cfg.Proxy.Timeout)
+	}
 	target := hostPort(cfg.Host, cfg.Port)
 
 	switch cfg.Proxy.Method {
@@ -335,7 +366,7 @@ func dialFunc(cfg Config, jumpRec **ssh.Client) (func() (net.Conn, error), error
 			return nil, errors.New("代理方式为 SSH 跳板，但没有选择跳板连接")
 		}
 		return func() (net.Conn, error) {
-			bastion, err := dialBastion(cfg, timeout)
+			bastion, err := dialBastion(cfg, proxyTimeout)
 			if err != nil {
 				return nil, err
 			}
@@ -355,7 +386,7 @@ func dialFunc(cfg Config, jumpRec **ssh.Client) (func() (net.Conn, error), error
 			return nil, errors.New("代理地址为空")
 		}
 		return func() (net.Conn, error) {
-			return dialHTTPProxy(cfg.Proxy, target, timeout)
+			return dialHTTPProxy(cfg.Proxy, target, proxyTimeout)
 		}, nil
 
 	case model.ProxySOCKS5:
@@ -363,7 +394,7 @@ func dialFunc(cfg Config, jumpRec **ssh.Client) (func() (net.Conn, error), error
 			return nil, errors.New("SOCKS5 代理地址为空")
 		}
 		return func() (net.Conn, error) {
-			return dialSOCKS5Proxy(cfg.Proxy, target, timeout)
+			return dialSOCKS5Proxy(cfg.Proxy, target, proxyTimeout)
 		}, nil
 
 	default:

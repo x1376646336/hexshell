@@ -1,8 +1,10 @@
 <script lang="ts" setup>
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { History as HistoryIcon, Search, X } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { ClearHistory, History } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
+import WorkbenchHeading from './WorkbenchHeading.vue'
 
 const props = defineProps<{ assetId: string }>()
 const emit = defineEmits<{ (e: 'pick', command: string): void; (e: 'close'): void }>()
@@ -129,20 +131,30 @@ function formatTime(at: string): string {
 
 <template>
   <div class="modal-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="命令历史">
       <header class="modal-head">
-        <h2>命令历史</h2>
-        <button class="mini" title="关闭（Esc）" @click="emit('close')">✕</button>
+        <WorkbenchHeading
+          title="命令历史"
+          subtitle="检索这台主机记录过的历史命令，回车即可填入当前终端。"
+          eyebrow="COMMAND HISTORY"
+          :icon="HistoryIcon"
+        />
+        <button class="icon-btn" title="关闭（Esc）" aria-label="关闭" @click="emit('close')">
+          <X :size="16" />
+        </button>
       </header>
 
       <div class="toolbar">
-        <input
-          ref="filterRef"
-          v-model="filter"
-          class="filter"
-          placeholder="过滤命令（支持子串）"
-          spellcheck="false"
-        />
+        <div class="filter-wrap">
+          <Search :size="14" />
+          <input
+            ref="filterRef"
+            v-model="filter"
+            class="filter"
+            placeholder="过滤命令（支持子串）"
+            spellcheck="false"
+          />
+        </div>
         <button
           class="btn"
           :class="{ danger: confirmClear }"
@@ -195,14 +207,16 @@ function formatTime(at: string): string {
   z-index: 45;
 }
 .modal {
-  width: 680px;
+  width: 720px;
   max-width: calc(100vw - 40px);
-  height: min(600px, calc(100vh - 40px));
+  height: min(620px, calc(100vh - 40px));
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 20px;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
 }
@@ -211,35 +225,66 @@ function formatTime(at: string): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--glass-fill);
   border-bottom: 1px solid var(--border);
 }
-.modal-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.icon-btn:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 .toolbar {
   display: flex;
+  align-items: center;
   gap: 8px;
-  padding: 10px 16px;
+  padding: 12px 18px;
+  background: var(--surface-subtle);
   border-bottom: 1px solid var(--border);
+}
+.filter-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 11px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+}
+.filter-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .filter {
   flex: 1;
   min-width: 0;
-  height: 34px;
+  height: 100%;
   box-sizing: border-box;
-  background: var(--input);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: transparent;
+  border: 0;
   color: var(--text);
-  padding: 8px 10px;
+  padding: 0;
   font-size: 13px;
   outline: none;
-}
-.filter:focus {
-  border-color: var(--accent);
 }
 .btn.danger {
   background: var(--danger);
@@ -252,10 +297,10 @@ function formatTime(at: string): string {
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 8px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 .row {
   display: flex;
@@ -265,17 +310,18 @@ function formatTime(at: string): string {
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
-  padding: 7px 9px;
+  border-radius: 10px;
+  padding: 8px 11px;
   color: var(--text);
   cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 .row:hover {
   background: var(--surface-hover);
 }
 .row.active {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
 }
 .cmd {
   flex: 1;
@@ -293,13 +339,15 @@ function formatTime(at: string): string {
   flex: 0 0 auto;
   font-size: 11px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .modal-foot {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 20px;
+  background: var(--surface-subtle);
   border-top: 1px solid var(--border);
 }
 .foot-hint {

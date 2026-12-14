@@ -1,8 +1,10 @@
 <script lang="ts" setup>
 import { computed, onMounted, ref } from 'vue'
+import { Plus, X, Zap } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { DeleteQuickCmd, QuickCmds, SaveQuickCmd } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
+import WorkbenchHeading from './WorkbenchHeading.vue'
 
 const props = withDefaults(defineProps<{ startNew?: boolean }>(), { startNew: false })
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
@@ -156,15 +158,22 @@ async function doDelete(id: string) {
 
 <template>
   <div class="modal-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="快捷命令">
       <header class="modal-head">
-        <h2>快捷命令</h2>
-        <button class="mini" title="关闭" @click="emit('close')">✕</button>
+        <WorkbenchHeading
+          title="快捷命令"
+          subtitle="沉淀高频运维脚本与参数模板，在会话中一键触发。"
+          eyebrow="COMMAND TEMPLATES"
+          :icon="Zap"
+        />
+        <button class="icon-btn" title="关闭" aria-label="关闭" @click="emit('close')">
+          <X :size="16" />
+        </button>
       </header>
 
       <div class="modal-body split">
         <aside class="side">
-          <button class="btn block" @click="startNew">＋ 新建命令</button>
+          <button class="btn primary block" @click="startNew"><Plus :size="14" />新建命令</button>
           <div class="side-list">
             <p v-if="loading" class="empty">读取中…</p>
             <template v-else>
@@ -261,14 +270,16 @@ async function doDelete(id: string) {
   z-index: 40;
 }
 .modal {
-  width: 800px;
+  width: 840px;
   max-width: calc(100vw - 40px);
-  height: min(640px, calc(100vh - 40px));
+  height: min(650px, calc(100vh - 40px));
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 20px;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
 }
@@ -277,13 +288,29 @@ async function doDelete(id: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--glass-fill);
   border-bottom: 1px solid var(--border);
 }
-.modal-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.icon-btn:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 .modal-body.split {
   flex: 1;
@@ -294,14 +321,16 @@ async function doDelete(id: string) {
   flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
-  padding: 12px 16px;
+  padding: 12px 20px;
+  background: var(--surface-subtle);
   border-top: 1px solid var(--border);
 }
 .side {
-  width: 250px;
-  flex: 0 0 250px;
+  width: 248px;
+  flex: 0 0 248px;
   border-right: 1px solid var(--border);
-  padding: 12px;
+  background: var(--surface-subtle);
+  padding: 14px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -313,7 +342,7 @@ async function doDelete(id: string) {
   overflow: auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .side-item {
   display: flex;
@@ -323,17 +352,18 @@ async function doDelete(id: string) {
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 8px 9px;
+  border-radius: 10px;
+  padding: 9px 10px;
   color: var(--text);
   cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
 }
 .side-item:hover {
   background: var(--surface-hover);
 }
 .side-item.active {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
 }
 .side-name {
   font-size: 12.5px;
@@ -392,6 +422,7 @@ textarea {
 input:focus,
 textarea:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .readonly {
   background: var(--code-bg);

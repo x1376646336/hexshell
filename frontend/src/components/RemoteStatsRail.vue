@@ -22,6 +22,7 @@ const uploadRate = ref<number | null>(null)
 const downloadRate = ref<number | null>(null)
 const loading = ref(false)
 const error = ref('')
+const unsupported = ref(false)
 const cpuSamples = ref<number[]>([])
 const networkSamples = ref<number[]>([])
 const detailOpen = ref(false)
@@ -29,6 +30,11 @@ const detailOpen = ref(false)
 let previous: model.RemoteStats | null = null
 let pollTimer: number | null = null
 let pollGeneration = 0
+let consecutiveErrors = 0
+
+function isUnsupportedStatsError(message: string): boolean {
+  return /requires Linux \/proc|exit status 64|\/proc/i.test(message)
+}
 
 const memoryPercent = computed(() => ratio(snapshot.value?.memoryUsed, snapshot.value?.memoryTotal))
 const diskPercent = computed(() => ratio(snapshot.value?.diskUsed, snapshot.value?.diskTotal))
@@ -44,8 +50,15 @@ function severityTone(percent: number | null): 'ok' | 'warn' | 'crit' {
   return 'ok'
 }
 
+const cpuTone = computed(() => severityTone(cpuPercent.value))
 const memoryTone = computed(() => severityTone(memoryPercent.value))
 const diskTone = computed(() => severityTone(diskPercent.value))
+const overallTone = computed<'ok' | 'warn' | 'crit'>(() => {
+  const tones = [cpuTone.value, memoryTone.value, diskTone.value]
+  if (tones.includes('crit')) return 'crit'
+  if (tones.includes('warn')) return 'warn'
+  return 'ok'
+})
 
 const uptime = computed(() => {
   const seconds = snapshot.value?.uptimeSec
@@ -129,20 +142,31 @@ function stopPolling() {
 }
 
 async function poll(generation: number) {
-  if (generation !== pollGeneration || !props.enabled || !props.active) return
+  if (generation !== pollGeneration || !props.enabled || !props.active || unsupported.value) return
   if (!snapshot.value) loading.value = true
+  let nextDelay = POLL_MS
   try {
     const current = await SessionStats(props.sessionId)
     if (generation !== pollGeneration) return
     applySample(current)
     error.value = ''
+    consecutiveErrors = 0
   } catch (e) {
     if (generation !== pollGeneration) return
-    error.value = errorText(e)
+    const message = errorText(e)
+    error.value = message
+    if (isUnsupportedStatsError(message)) {
+      unsupported.value = true
+      return
+    }
+    consecutiveErrors++
+    nextDelay = Math.min(POLL_MS * 2 ** Math.min(consecutiveErrors, 3), 15000)
   } finally {
     if (generation !== pollGeneration) return
     loading.value = false
-    pollTimer = window.setTimeout(() => void poll(generation), POLL_MS)
+    if (!unsupported.value) {
+      pollTimer = window.setTimeout(() => void poll(generation), nextDelay)
+    }
   }
 }
 
@@ -154,6 +178,8 @@ function restartPolling() {
   uploadRate.value = null
   downloadRate.value = null
   error.value = ''
+  unsupported.value = false
+  consecutiveErrors = 0
   cpuSamples.value = []
   networkSamples.value = []
   loading.value = false
@@ -191,9 +217,11 @@ onBeforeUnmount(() => {
         <div class="bento-card glass-specular">
           <div class="bento-head">
             <span class="bento-title"><Cpu :size="14" />CPU 实时负载</span>
-            <strong class="bento-value tone-ok">{{ formatPercent(cpuPercent) }}</strong>
+            <strong class="bento-value" :class="`tone-${cpuTone}`">{{ formatPercent(cpuPercent) }}</strong>
           </div>
-          <svg v-if="cpuSamples.length > 1" class="bento-wave" viewBox="0 0 220 42" aria-hidden="true">
+          <svg v-if="cpuSamples.length > 1" class="bento-wave" :class="`tone-${cpuTone}`" viewBox="0 0 220 42" aria-hidden="true">
+            <line class="wave-grid" x1="0" y1="2" x2="220" y2="2" />
+            <line class="wave-grid" x1="0" y1="21" x2="220" y2="21" />
             <polygon :points="`0,42 ${cpuDetailLine} 220,42`" />
             <polyline :points="cpuDetailLine" />
           </svg>
@@ -207,7 +235,7 @@ onBeforeUnmount(() => {
         <div class="bento-card glass-specular">
           <div class="bento-head">
             <span class="bento-title"><MemoryStick :size="14" />内存与磁盘健康度</span>
-            <span v-if="diskTone === 'crit'" class="bento-pill crit">磁盘高水位</span>
+            <span v-if="diskTone === 'crit' || memoryTone === 'crit'" class="bento-pill crit">{{ diskTone === 'crit' ? '磁盘高水位' : '内存高水位' }}</span>
             <span v-else-if="diskTone === 'warn' || memoryTone === 'warn'" class="bento-pill warn">资源关注</span>
             <span v-else class="bento-pill ok">运行正常</span>
           </div>
@@ -215,7 +243,7 @@ onBeforeUnmount(() => {
             <div class="meter-row">
               <div class="meter-label">
                 <span>内存 (RAM)</span>
-                <strong :class="`tone-${memoryTone}`">{{ snapshot ? `${formatBytes(Number(snapshot.memoryUsed))} · ${formatPercent(memoryPercent)}` : '--' }}</strong>
+                <strong :class="`tone-${memoryTone}`">{{ snapshot ? `${formatBytes(Number(snapshot.memoryUsed))} / ${formatBytes(Number(snapshot.memoryTotal))} · ${formatPercent(memoryPercent)}` : '--' }}</strong>
               </div>
               <div class="hud-meter"><i :class="`tone-${memoryTone}`" :style="{ width: `${memoryPercent ?? 0}%` }"></i></div>
             </div>
@@ -235,6 +263,7 @@ onBeforeUnmount(() => {
             <span class="bento-sub">{{ uptime.days }} {{ uptime.time }}</span>
           </div>
           <svg v-if="networkSamples.length > 1" class="bento-wave compact" viewBox="0 0 180 34" aria-hidden="true">
+            <line class="wave-grid" x1="0" y1="17" x2="180" y2="17" />
             <polygon :points="`0,34 ${networkLine} 180,34`" />
             <polyline :points="networkLine" />
           </svg>
@@ -250,14 +279,15 @@ onBeforeUnmount(() => {
     <!-- Bottom Horizontal Live Telemetry HUD Bar -->
     <footer class="telemetry-hud glass-specular">
       <div v-if="!collapsed" class="hud-metrics">
-        <p v-if="error" class="hud-error" role="status" :title="error">监控读取异常</p>
+        <p v-if="unsupported" class="hud-unsupported" role="status" :title="error">当前主机不支持资源监控</p>
+        <p v-else-if="error" class="hud-error" role="status" :title="error">监控读取异常</p>
 
         <div class="hud-item" :title="error || `CPU 使用率 ${formatPercent(cpuPercent)} · ${snapshot?.cpuCores || '--'} 核`">
           <LoaderCircle v-if="loading && !snapshot" class="spin hud-accent" :size="13" />
-          <span v-else class="hud-dot ok"></span>
+          <span v-else class="hud-dot" :class="cpuTone"></span>
           <span class="hud-label">CPU</span>
-          <strong class="hud-val">{{ formatPercent(cpuPercent) }}</strong>
-          <svg v-if="cpuSamples.length > 1" class="hud-spark" viewBox="0 0 56 16" aria-hidden="true">
+          <strong class="hud-val" :class="cpuTone === 'ok' ? '' : `tone-${cpuTone}`">{{ formatPercent(cpuPercent) }}</strong>
+          <svg v-if="cpuSamples.length > 1" class="hud-spark" :class="`tone-${cpuTone}`" viewBox="0 0 56 16" aria-hidden="true">
             <polyline :points="cpuLine" />
           </svg>
         </div>
@@ -267,7 +297,7 @@ onBeforeUnmount(() => {
           <span class="hud-label">内存</span>
           <div class="hud-meter sm"><i :class="`tone-${memoryTone}`" :style="{ width: `${memoryPercent ?? 0}%` }"></i></div>
           <strong class="hud-val" :class="`tone-${memoryTone}`">
-            {{ snapshot ? `${formatBytes(Number(snapshot.memoryUsed))} · ${formatPercent(memoryPercent)}` : '--' }}
+            {{ snapshot ? `${formatBytes(Number(snapshot.memoryUsed))}/${formatBytes(Number(snapshot.memoryTotal))} · ${formatPercent(memoryPercent)}` : '--' }}
           </strong>
         </div>
 
@@ -288,7 +318,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else class="hud-collapsed-summary">
-        <span class="hud-dot ok"></span>
+        <span class="hud-dot" :class="overallTone"></span>
         <span>CPU {{ formatPercent(cpuPercent) }}</span>
         <span>·</span>
         <span>内存 {{ formatPercent(memoryPercent) }}</span>
@@ -404,6 +434,11 @@ onBeforeUnmount(() => {
 .bento-wave-wait.compact {
   height: 32px;
 }
+.bento-wave .wave-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 2.5 3.5;
+}
 .bento-wave polyline {
   fill: none;
   stroke: var(--accent);
@@ -415,6 +450,10 @@ onBeforeUnmount(() => {
   fill: var(--accent);
   opacity: 0.14;
 }
+.bento-wave.tone-warn polyline { stroke: var(--warning); }
+.bento-wave.tone-warn polygon { fill: var(--warning); }
+.bento-wave.tone-crit polyline { stroke: var(--danger); }
+.bento-wave.tone-crit polygon { fill: var(--danger); }
 
 .bento-foot {
   display: flex;
@@ -532,6 +571,14 @@ onBeforeUnmount(() => {
   background: var(--ok);
   box-shadow: 0 0 8px color-mix(in srgb, var(--ok) 65%, transparent);
 }
+.hud-dot.warn {
+  background: var(--warning);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--warning) 65%, transparent);
+}
+.hud-dot.crit {
+  background: var(--danger);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--danger) 70%, transparent);
+}
 
 .hud-spark {
   width: 56px;
@@ -545,6 +592,8 @@ onBeforeUnmount(() => {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.hud-spark.tone-warn polyline { stroke: var(--warning); }
+.hud-spark.tone-crit polyline { stroke: var(--danger); }
 
 .hud-meter {
   width: 100%;
@@ -652,6 +701,12 @@ onBeforeUnmount(() => {
 .hud-error {
   margin: 0;
   color: var(--danger);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.hud-unsupported {
+  margin: 0;
+  color: var(--muted);
   font-size: 11px;
   white-space: nowrap;
 }

@@ -68,6 +68,13 @@ const CHARSETS: Array<{ value: string; label: string }> = [
 ]
 
 const tab = ref<TabKey>('appearance')
+const settingsNavTrackRef = ref<HTMLElement | null>(null)
+const { indicatorStyle: settingsNavIndicatorStyle, flowing: settingsNavFlowing } = useDropletIndicator(
+  settingsNavTrackRef,
+  () => tab.value,
+  '.studio-nav-button.active',
+  'both',
+)
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
@@ -125,7 +132,9 @@ function applySettings(src: model.Settings) {
   form.heartbeat = Number(src.heartbeat) || 30
   form.timeout = Number(src.timeout) || 12
   form.terminalType = src.terminalType || 'xterm-256color'
-  form.charset = src.charset || 'auto'
+  const rawCharset = (src.charset || 'auto').trim()
+  const matchedCharset = CHARSETS.find((item) => item.value.toLowerCase() === rawCharset.toLowerCase())
+  form.charset = matchedCharset ? matchedCharset.value : rawCharset
   form.sftpPanelWidth = Number(src.sftpPanelWidth) || 440
   form.categories = Array.isArray(src.categories) ? [...src.categories] : []
 
@@ -249,7 +258,10 @@ async function submit() {
         <button class="mini icon-only" title="关闭" aria-label="关闭设置" @click="emit('close')"><X :size="18" /></button>
       </header>
 
-      <aside class="studio-sidebar"><div class="studio-nav-label">偏好设置</div><nav class="tabs" aria-label="设置分类">
+      <aside class="studio-sidebar"><div class="studio-nav-label">偏好设置</div><nav ref="settingsNavTrackRef" class="tabs has-nav-indicator" :class="{ 'is-flowing': settingsNavFlowing }" aria-label="设置分类">
+        <span class="studio-nav-indicator" :style="settingsNavIndicatorStyle" aria-hidden="true">
+          <span class="studio-nav-lens"></span>
+        </span>
         <button
           v-for="t in TABS"
           :key="t.key"
@@ -263,6 +275,8 @@ async function submit() {
       </nav><div class="studio-sidebar-note"><ShieldCheck :size="16" /><strong>本机偏好</strong><p>保存后应用到工作空间。关闭窗口可放弃本次修改。</p></div></aside>
 
       <div class="modal-body"><div class="studio-page-title"><span>{{ TABS.find(item => item.key === tab)?.description }}</span><small>个人工作空间</small></div>
+        <Transition name="studio-panel" mode="out-in">
+        <div :key="loading ? 'loading' : tab" class="settings-tab-stage">
         <p v-if="loading" class="empty">正在读取设置…</p>
 
         <template v-else-if="tab === 'appearance'">
@@ -493,6 +507,8 @@ async function submit() {
         </template>
 
         <p v-if="error" class="error">{{ error }}</p>
+        </div>
+        </Transition>
       </div>
 
       <footer class="modal-foot"><span class="studio-foot-note">更改在保存后生效</span>
@@ -716,6 +732,11 @@ async function submit() {
 .switch input:focus-visible + span {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+.settings-tab-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .modal-foot {
   flex: 0 0 auto;

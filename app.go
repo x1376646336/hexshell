@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,9 @@ import (
 	"hexshell/internal/store"
 )
 
-const version = "0.2.0"
+// version defaults to the local dev release and can be overridden at build time
+// via -ldflags "-X main.version=x.y.z".
+var version = "0.2.0"
 
 // uploadWorkers is the file-level parallelism of 批量上传。
 const uploadWorkers = 4
@@ -280,7 +283,8 @@ func (a *App) SaveAsset(in model.AssetInput) (model.Asset, error) {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	if asset.ID == "" {
+	isNew := asset.ID == ""
+	if isNew {
 		asset.ID = uuid.NewString()
 		asset.CreatedAt = now
 	} else {
@@ -295,12 +299,23 @@ func (a *App) SaveAsset(in model.AssetInput) (model.Asset, error) {
 				asset.Tunnels = existing.Tunnels
 			}
 		case errors.Is(err, store.ErrNotFound):
+			isNew = true
 			asset.CreatedAt = now
 		default:
 			return model.Asset{}, err
 		}
 	}
 	asset.UpdatedAt = now
+
+	var writtenSecrets []string
+	rollbackNewSecrets := func() {
+		if !isNew {
+			return
+		}
+		for _, account := range writtenSecrets {
+			_ = a.secrets.Delete(account)
+		}
+	}
 
 	// Secrets: "" means unchanged, ClearSecret wipes the login secret.
 	switch {
@@ -313,24 +328,32 @@ func (a *App) SaveAsset(in model.AssetInput) (model.Asset, error) {
 		if err := a.secrets.Set(asset.ID, in.Secret); err != nil {
 			return model.Asset{}, err
 		}
+		writtenSecrets = append(writtenSecrets, asset.ID)
 		asset.HasSecret = true
 	}
 	if in.ProxySecret != "" {
-		if err := a.secrets.Set(secretAccount(asset.ID, "proxy"), in.ProxySecret); err != nil {
+		acc := secretAccount(asset.ID, "proxy")
+		if err := a.secrets.Set(acc, in.ProxySecret); err != nil {
+			rollbackNewSecrets()
 			return model.Asset{}, err
 		}
+		writtenSecrets = append(writtenSecrets, acc)
 		asset.Proxy.HasSecret = true
 	} else if asset.Proxy.Method == model.ProxyNone {
 		_ = a.secrets.Delete(secretAccount(asset.ID, "proxy"))
 		asset.Proxy.HasSecret = false
 	}
 	if in.JumpSecret != "" {
-		if err := a.secrets.Set(secretAccount(asset.ID, "jump"), in.JumpSecret); err != nil {
+		acc := secretAccount(asset.ID, "jump")
+		if err := a.secrets.Set(acc, in.JumpSecret); err != nil {
+			rollbackNewSecrets()
 			return model.Asset{}, err
 		}
+		writtenSecrets = append(writtenSecrets, acc)
 	}
 
 	if err := a.store.UpsertAsset(asset); err != nil {
+		rollbackNewSecrets()
 		return model.Asset{}, err
 	}
 	return asset, nil
@@ -476,27 +499,35 @@ func (a *App) TestAsset(in model.AssetInput) (model.ConnectTest, error) {
 	jumpSecret := in.JumpSecret
 
 	// Fall back to stored secrets when the editor left them blank.
+	// Surface genuine keychain failures instead of silently dialing with empty secrets.
 	if asset.ID != "" {
-		if secret == "" {
-			if v, err := a.resolveSecret(asset.ID, ""); err == nil {
-				secret = v
+		if secret == "" && !in.ClearSecret {
+			v, err := a.resolveSecret(asset.ID, "")
+			if err != nil {
+				return model.ConnectTest{Message: err.Error()}, nil
 			}
+			secret = v
 		}
 		if proxySecret == "" {
-			if v, err := a.resolveSecret(asset.ID, "proxy"); err == nil {
-				proxySecret = v
+			v, err := a.resolveSecret(asset.ID, "proxy")
+			if err != nil {
+				return model.ConnectTest{Message: err.Error()}, nil
 			}
+			proxySecret = v
 		}
 		if jumpSecret == "" {
-			if v, err := a.resolveSecret(asset.ID, "jump"); err == nil {
-				jumpSecret = v
+			v, err := a.resolveSecret(asset.ID, "jump")
+			if err != nil {
+				return model.ConnectTest{Message: err.Error()}, nil
 			}
+			jumpSecret = v
 		}
 	}
 	cfg, err := a.buildConfig(asset, secret, proxySecret, jumpSecret)
 	if err != nil {
 		return model.ConnectTest{Message: err.Error()}, nil
 	}
+	cfg.TrustFingerprint = strings.TrimSpace(in.TrustFingerprint)
 	return a.ssh.TestConnection(cfg), nil
 }
 
@@ -564,7 +595,7 @@ func (a *App) BatchUpdateAssets(ids []string, patch model.AssetInput) (int, erro
 		if src.Timeout > 0 {
 			asset.Timeout = src.Timeout
 		}
-		if src.Heartbeat >= 0 {
+		if src.Heartbeat > 0 {
 			asset.Heartbeat = src.Heartbeat
 		}
 		if src.Environment != "" {
@@ -1294,7 +1325,7 @@ func (a *App) SessionStats(sessionID string) (model.RemoteStats, error) {
 	if err := a.ready(); err != nil {
 		return model.RemoteStats{}, err
 	}
-	out, err := a.ssh.RunCommand(sessionID, remoteStatsCommand)
+	out, err := a.ssh.RunCommandWithTimeout(sessionID, remoteStatsCommand, 8*time.Second)
 	if err != nil {
 		message := strings.TrimSpace(out)
 		if message != "" {
@@ -1390,9 +1421,6 @@ func (a *App) SftpAsRoot(sessionID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(secret) == "" {
-		return "", errors.New("sudo 提权需要密码：请在连接配置里保存登录密码后重连")
-	}
 	if err := a.ssh.SFTPSudo(sessionID, secret, asset.SftpCommand); err != nil {
 		return "", err
 	}
@@ -1469,6 +1497,25 @@ func (a *App) SftpReadFile(sessionID, path string, limit int) (string, error) {
 		return "", err
 	}
 	return a.ssh.SFTPReadFile(sessionID, path, limit)
+}
+
+// SftpReadFileBase64 reads a remote binary file (such as an image) and returns
+// its base64-encoded bytes so the frontend can preview it without UTF-8 corruption.
+func (a *App) SftpReadFileBase64(sessionID, path string, limit int) (string, error) {
+	if err := a.ready(); err != nil {
+		return "", err
+	}
+	if limit <= 0 {
+		limit = 10 * 1024 * 1024
+	}
+	raw, err := a.ssh.SFTPReadFileBytes(sessionID, path, limit+1)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > limit {
+		return "", fmt.Errorf("文件超过 %d MB 预览上限，请下载后查看", limit/(1024*1024))
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
 }
 
 // SftpWriteFile saves text back to a remote file.
@@ -1626,14 +1673,39 @@ func (a *App) History(assetID, filter string, limit int) ([]model.HistoryEntry, 
 	return a.store.ListHistory(assetID, filter, limit)
 }
 
+// sensitiveCommandPatterns matches shell lines that clearly embed plaintext
+// credentials or tokens so they are never persisted in local history.json.
+var sensitiveCommandPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(?:^|[\s;|&])(?:export\s+)?[A-Z0-9_]*(?:PASS(?:WD|WORD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)\s*=\s*\S+`),
+	regexp.MustCompile(`(?i)\bsshpass\s+[^\n]*-p\s*\S+`),
+	regexp.MustCompile(`(?i)\b(?:mysql|mysqldump|mariadb)\b[^\n]*\s(?:-p|--password=)\S+`),
+	regexp.MustCompile(`(?i)\bredis-cli\b[^\n]*\s(?:-a|--pass)\s+\S+`),
+	regexp.MustCompile(`(?i)\bcurl\b[^\n]*(?:\s(?:-u|--user)\s+\S+:\S+|\bAuthorization:\s*(?:Bearer|Basic)\s+\S+)`),
+	regexp.MustCompile(`(?i)\|\s*sudo\s+[^\n]*-S\b`),
+}
+
+func isSensitiveCommand(command string) bool {
+	for _, pattern := range sensitiveCommandPatterns {
+		if pattern.MatchString(command) {
+			return true
+		}
+	}
+	return false
+}
+
 // RecordHistory stores one executed command.
 func (a *App) RecordHistory(assetID, command string) error {
 	if err := a.ready(); err != nil {
 		return err
 	}
+	// Check leading whitespace before trimming: a leading space explicitly
+	// opts out of history recording (standard bash/zsh ignorespace semantics).
+	if strings.HasPrefix(command, " ") || strings.HasPrefix(command, "\t") {
+		return nil
+	}
 	command = strings.TrimSpace(command)
-	if command == "" || strings.HasPrefix(command, " ") {
-		return nil // leading space means "do not record", as in most shells
+	if command == "" || isSensitiveCommand(command) {
+		return nil
 	}
 	return a.store.AppendHistory(assetID, command)
 }
@@ -1755,7 +1827,7 @@ func (a *App) CopyID(sessionID string, applyToConfig bool) (string, error) {
 		`grep -qxF ` + shellQuote(pubKey) + ` ~/.ssh/authorized_keys 2>/dev/null || ` +
 		`echo ` + shellQuote(pubKey) + ` >> ~/.ssh/authorized_keys; ` +
 		`chmod 600 ~/.ssh/authorized_keys; echo HEXSHELL_COPYID_OK`
-	out, err := a.ssh.RunCommand(sessionID, script)
+	out, err := a.ssh.RunCommandWithTimeout(sessionID, script, 20*time.Second)
 	if err != nil {
 		return "", fmt.Errorf("上传公钥失败: %w", err)
 	}

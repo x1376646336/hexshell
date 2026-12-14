@@ -1,11 +1,18 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"hexshell/internal/model"
 	"hexshell/internal/secret"
@@ -381,5 +388,157 @@ func TestVersionMatchesWailsManifest(t *testing.T) {
 	if manifest.Info.ProductVersion != version {
 		t.Fatalf("wails.json productVersion = %q，应与 app.go 的 version %q 一致",
 			manifest.Info.ProductVersion, version)
+	}
+}
+
+func TestRecordHistoryHonorsLeadingSpaceAndSkipsSecrets(t *testing.T) {
+	app := newTestApp(t)
+	cases := []struct {
+		cmd        string
+		shouldSave bool
+	}{
+		{"ls -la", true},
+		{"systemctl status nginx", true},
+		{"mysql -uroot -p", true}, // prompts interactively, no embedded password
+		{" secret-leading-space", false},
+		{"\tindented-secret", false},
+		{"export DB_PASSWORD=supersecret", false},
+		{"API_TOKEN=tok_12345 curl https://example.com", false},
+		{"mysql -uroot -pMySecret123", false},
+		{"sshpass -p hunter2 ssh ops@10.0.0.1", false},
+		{"echo mypass | sudo -S systemctl restart app", false},
+		{"curl -u admin:pass123 https://internal/api", false},
+		{"curl -H 'Authorization: Bearer eyJ123' https://internal/api", false},
+		{"redis-cli -a redispass ping", false},
+	}
+	for _, tc := range cases {
+		if err := app.RecordHistory("asset-1", tc.cmd); err != nil {
+			t.Fatalf("RecordHistory(%q): %v", tc.cmd, err)
+		}
+	}
+	got, err := app.History("asset-1", "", 100)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 recorded commands, got %d: %+v", len(got), got)
+	}
+}
+
+func TestBatchUpdateAssetsPreservesHeartbeatWhenOmitted(t *testing.T) {
+	app := newTestApp(t)
+	saved, err := app.SaveAsset(model.AssetInput{Asset: model.Asset{
+		Name: "prod-1", Host: "10.0.0.1", Port: 22, User: "ops",
+		AuthType: model.AuthAgent, Heartbeat: 45, Timeout: 15, VerifyHostKey: true,
+	}})
+	if err != nil {
+		t.Fatalf("SaveAsset: %v", err)
+	}
+
+	// Patch leaves Heartbeat at zero value (omitted from BatchEditDialog).
+	changed, err := app.BatchUpdateAssets([]string{saved.ID}, model.AssetInput{
+		Asset: model.Asset{Environment: model.EnvProd},
+	})
+	if err != nil || changed != 1 {
+		t.Fatalf("BatchUpdateAssets: changed=%d err=%v", changed, err)
+	}
+	after, err := app.store.GetAsset(saved.ID)
+	if err != nil {
+		t.Fatalf("GetAsset: %v", err)
+	}
+	if after.Heartbeat != 45 || after.Environment != model.EnvProd {
+		t.Fatalf("batch update unexpectedly modified heartbeat: %+v", after)
+	}
+
+	// Explicit positive Heartbeat still updates.
+	if _, err := app.BatchUpdateAssets([]string{saved.ID}, model.AssetInput{
+		Asset: model.Asset{Heartbeat: 60},
+	}); err != nil {
+		t.Fatalf("BatchUpdateAssets heartbeat: %v", err)
+	}
+	after, _ = app.store.GetAsset(saved.ID)
+	if after.Heartbeat != 60 {
+		t.Fatalf("expected heartbeat 60, got %d", after.Heartbeat)
+	}
+}
+
+func TestTestAssetTrustFingerprintReplacesChangedHostKey(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "tester" && string(pass) == "secret" {
+				return nil, nil
+			}
+			return nil, os.ErrPermission
+		},
+	}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sc, _, _, err := ssh.NewServerConn(c, cfg)
+				if err == nil {
+					_ = sc.Close()
+				}
+			}(conn)
+		}
+	}()
+
+	host, portText, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portText)
+	app := newTestApp(t)
+
+	// Plant a stale host key to simulate a reinstalled server.
+	_, oldPriv, _ := ed25519.GenerateKey(rand.Reader)
+	oldPub, _ := ssh.NewPublicKey(oldPriv.Public())
+	line := knownhosts.Line([]string{knownhosts.Normalize(ln.Addr().String())}, oldPub)
+	if err := os.WriteFile(app.knownHostsPath(), []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	input := model.AssetInput{
+		Asset: model.Asset{
+			Host: host, Port: port, User: "tester",
+			AuthType: model.AuthPassword, VerifyHostKey: true,
+		},
+		Secret: "secret",
+	}
+	first, err := app.TestAsset(input)
+	if err != nil {
+		t.Fatalf("first TestAsset: %v", err)
+	}
+	if first.OK || !first.HostKeyChanged || first.PresentedKey == "" || first.ExpectedKey == "" {
+		t.Fatalf("expected host key mismatch details, got %+v", first)
+	}
+
+	// Explicit confirmation with the presented fingerprint updates known_hosts.
+	input.TrustFingerprint = first.PresentedKey
+	second, err := app.TestAsset(input)
+	if err != nil || !second.OK || second.HostKeyChanged {
+		t.Fatalf("trusting presented fingerprint failed: res=%+v err=%v", second, err)
+	}
+
+	// Subsequent normal test succeeds without TrustFingerprint.
+	input.TrustFingerprint = ""
+	third, err := app.TestAsset(input)
+	if err != nil || !third.OK {
+		t.Fatalf("subsequent TestAsset should trust updated key: res=%+v err=%v", third, err)
 	}
 }

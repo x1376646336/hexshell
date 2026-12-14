@@ -112,6 +112,8 @@ export function SftpMkdir(arg1:string,arg2:string):Promise<void>;
 
 export function SftpReadFile(arg1:string,arg2:string,arg3:number):Promise<string>;
 
+export function SftpReadFileBase64(arg1:string,arg2:string,arg3:number):Promise<string>;
+
 export function SftpRename(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SftpUpload(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<model.SyncRecord>;

@@ -26,6 +26,7 @@ const (
 // transferProgress 汇聚分片完成的字节数，并按时间节流上报进度。
 type transferProgress struct {
 	mu       sync.Mutex
+	emitMu   sync.Mutex
 	current  int64
 	lastEmit time.Time
 	meta     model.TransferProgress
@@ -51,12 +52,23 @@ func (p *transferProgress) add(n int64) {
 	if p == nil || n <= 0 {
 		return
 	}
+	var (
+		shouldEmit bool
+		ev         model.TransferProgress
+	)
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.current += n
 	if p.emit != nil && (time.Since(p.lastEmit) > 300*time.Millisecond || p.current >= p.meta.Total) {
 		p.lastEmit = time.Now()
-		p.emitLocked()
+		ev = p.meta
+		ev.Current = p.current
+		shouldEmit = true
+	}
+	p.mu.Unlock()
+	if shouldEmit {
+		p.emitMu.Lock()
+		p.emit(ev)
+		p.emitMu.Unlock()
 	}
 }
 
@@ -66,9 +78,14 @@ func (p *transferProgress) flush() {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.emit != nil {
-		p.emitLocked()
+	emit := p.emit
+	ev := p.meta
+	ev.Current = p.current
+	p.mu.Unlock()
+	if emit != nil {
+		p.emitMu.Lock()
+		emit(ev)
+		p.emitMu.Unlock()
 	}
 }
 
@@ -81,12 +98,6 @@ func (p *transferProgress) restart() {
 	defer p.mu.Unlock()
 	p.current = 0
 	p.lastEmit = time.Time{}
-}
-
-func (p *transferProgress) emitLocked() {
-	ev := p.meta
-	ev.Current = p.current
-	p.emit(ev)
 }
 
 // verb 返回进度方向对应的中文动词，用于错误信息。

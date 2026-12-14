@@ -31,6 +31,7 @@ func newApplicationMenu(app *App) *menu.Menu {
 
 	tabsMenu := menu.NewMenu()
 	tabsMenu.Append(shortcut("新建标签", keys.CmdOrCtrl("t"), "new-tab"))
+	tabsMenu.Append(shortcut("搜索连接", keys.CmdOrCtrl("k"), "focus-search"))
 	tabsMenu.Append(shortcut("关闭当前标签或分屏", keys.CmdOrCtrl("w"), "close-current"))
 	tabsMenu.AddSeparator()
 	tabsMenu.Append(shortcut("上一个标签", keys.Combo("[", keys.CmdOrCtrlKey, keys.ShiftKey), "previous-tab"))
@@ -44,7 +45,7 @@ func newApplicationMenu(app *App) *menu.Menu {
 
 	terminalMenu := menu.NewMenu()
 	terminalMenu.Append(shortcut("搜索终端内容", keys.CmdOrCtrl("f"), "search"))
-	terminalMenu.Append(shortcut("清除本地回滚", keys.CmdOrCtrl("k"), "clear"))
+	terminalMenu.Append(shortcut("清除本地回滚", keys.Combo("k", keys.CmdOrCtrlKey, keys.ShiftKey), "clear"))
 	terminalMenu.AddSeparator()
 	terminalMenu.Append(shortcut("垂直分屏", keys.CmdOrCtrl("d"), "split-vertical"))
 	terminalMenu.Append(shortcut("水平分屏", keys.Combo("d", keys.CmdOrCtrlKey, keys.ShiftKey), "split-horizontal"))
@@ -90,7 +91,7 @@ func main() {
 			Appearance: mac.DefaultAppearance,
 			About: &mac.AboutInfo{
 				Title:   "关于 HexShell",
-				Message: "HexShell 0.2.0\nmacOS 本地 SSH 客户端",
+				Message: "HexShell " + version + "\nmacOS 本地 SSH 客户端",
 			},
 			OnUrlOpen: func(rawURL string) {
 				app.handleExternalURL(rawURL, "URL 协议")

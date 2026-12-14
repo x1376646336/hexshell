@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"hexshell/internal/model"
 )
@@ -231,7 +232,7 @@ func (m *Manager) ProbeJar(sessionID, dir string) (model.JarProbe, error) {
 	})
 
 	probeCommand := "HEX_DIR=" + shellQuote(dir) + " sh -s <<'HEX_PROBE'\n" + probeScript + "\nHEX_PROBE"
-	out, err := m.RunCommand(sessionID, probeCommand)
+	out, err := m.RunCommandWithTimeout(sessionID, probeCommand, 15*time.Second)
 	if err != nil && strings.TrimSpace(out) == "" {
 		return probe, fmt.Errorf("探测远程进程失败: %w", err)
 	}
@@ -344,7 +345,7 @@ func (m *Manager) DeployJar(req model.DeployRequest) (model.DeployResult, error)
 
 	script := buildDeployCommand(req, logPath)
 
-	out, err := m.RunCommand(req.SessionID, script)
+	out, err := m.RunCommandWithTimeout(req.SessionID, script, 90*time.Second)
 	result := model.DeployResult{
 		Log:     strings.TrimSpace(out),
 		LogPath: logPath,

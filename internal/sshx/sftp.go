@@ -19,7 +19,9 @@ import (
 	"hexshell/internal/model"
 )
 
-// sftpFor lazily opens (and memoises) the SFTP subsystem for a session.
+// sftpFor lazily opens (and caches on success) the SFTP subsystem for a session.
+// Failures are not permanently memoised so transient subsystem glitches or a
+// remote sshd reload can recover on the next attempt.
 func (m *Manager) sftpFor(id string) (*sftp.Client, error) {
 	s, ok := m.get(id)
 	if !ok {
@@ -27,16 +29,9 @@ func (m *Manager) sftpFor(id string) (*sftp.Client, error) {
 	}
 	s.sftpMu.Lock()
 	defer s.sftpMu.Unlock()
-	if s.sftpTried {
-		if s.sftpErr != nil {
-			return nil, s.sftpErr
-		}
-		if s.sftpClient == nil {
-			return nil, errors.New("SFTP 通道不可用")
-		}
+	if s.sftpClient != nil {
 		return s.sftpClient, nil
 	}
-	s.sftpTried = true
 	client, err := sftp.NewClient(s.client,
 		sftp.UseConcurrentReads(true),
 		sftp.UseConcurrentWrites(true),
@@ -45,6 +40,7 @@ func (m *Manager) sftpFor(id string) (*sftp.Client, error) {
 		s.sftpErr = fmt.Errorf("打开 SFTP 通道失败（服务端可能未启用 sftp 子系统）: %w", err)
 		return nil, s.sftpErr
 	}
+	s.sftpTried = true
 	s.sftpClient = client
 	s.sftpErr = nil
 	return client, nil
@@ -54,6 +50,13 @@ func (m *Manager) sftpFor(id string) (*sftp.Client, error) {
 func (m *Manager) SFTPClose(id string) {
 	s, ok := m.get(id)
 	if !ok {
+		return
+	}
+	m.closeSessionSFTP(s)
+}
+
+func (m *Manager) closeSessionSFTP(s *Session) {
+	if s == nil {
 		return
 	}
 	s.sftpMu.Lock()
@@ -80,26 +83,49 @@ func (m *Manager) WarmSFTP(id string) error {
 	return err
 }
 
-// defaultSFTPServerCommand is where the OpenSSH SFTP subsystem normally lives.
-const defaultSFTPServerCommand = "/usr/lib/openssh/sftp-server"
+// defaultSFTPServerPaths covers Debian/Ubuntu, RHEL/CentOS/Rocky/Alma/openEuler/Kylin,
+// Arch/SUSE and macOS OpenSSH default locations.
+var defaultSFTPServerPaths = []string{
+	"/usr/lib/openssh/sftp-server",
+	"/usr/libexec/openssh/sftp-server",
+	"/usr/lib/ssh/sftp-server",
+	"/usr/libexec/sftp-server",
+}
+
+func buildSFTPSudoCommand(serverCommand string, passwordless bool) string {
+	sudoPrefix := "sudo -S -p ''"
+	if passwordless {
+		sudoPrefix = "sudo -n"
+	}
+	command := strings.TrimSpace(serverCommand)
+	if command != "" {
+		return sudoPrefix + " " + command
+	}
+	// Resolve the distro's sftp-server path before invoking sudo so sudoers
+	// rules restricted to the sftp-server binary still match.
+	return fmt.Sprintf(
+		`sh -c 'for p in %s; do if [ -x "$p" ]; then exec %s "$p"; fi; done; echo "未找到 sftp-server，请在连接高级设置中指定 SFTP 命令" >&2; exit 127'`,
+		strings.Join(defaultSFTPServerPaths, " "),
+		sudoPrefix,
+	)
+}
 
 // SFTPSudo replaces a session's SFTP channel with one running the SFTP subsystem
 // through sudo, so a non-root login can manage root-owned files.
 //
-// `sudo -S` reads exactly one line from stdin for the password; every byte the
-// SFTP protocol writes afterwards follows that line, which is why the password
-// has to be sent first and nothing may be interleaved with it.
+// When password is empty, it probes whether passwordless `sudo -n` is allowed
+// (common for key-based production accounts). Otherwise `sudo -S` reads
+// exactly one line from stdin for the password before SFTP frames begin.
 func (m *Manager) SFTPSudo(id, password, serverCommand string) error {
 	s, ok := m.get(id)
 	if !ok {
 		return fmt.Errorf("会话 %s 不存在", id)
 	}
-	if strings.TrimSpace(password) == "" {
-		return errors.New("sudo 提权需要登录密码，请先在连接配置里保存密码")
-	}
-	command := strings.TrimSpace(serverCommand)
-	if command == "" {
-		command = defaultSFTPServerCommand
+	passwordless := strings.TrimSpace(password) == ""
+	if passwordless {
+		if _, err := m.RunCommandWithTimeout(id, "sudo -n true", 5*time.Second); err != nil {
+			return errors.New("sudo 提权需要登录密码（请在连接配置里保存密码，或为当前账号配置免密 sudo）")
+		}
 	}
 
 	sess, err := s.client.NewSession()
@@ -122,16 +148,18 @@ func (m *Manager) SFTPSudo(id, password, serverCommand string) error {
 		return fmt.Errorf("提权通道 stderr 失败: %w", err)
 	}
 
-	stderrText := &lockedBuffer{}
+	stderrText := &lockedBuffer{limit: 16 * 1024}
 	go func() { _, _ = io.Copy(stderrText, stderr) }()
 
-	if err := sess.Start("sudo -S -p '' " + command); err != nil {
+	if err := sess.Start(buildSFTPSudoCommand(serverCommand, passwordless)); err != nil {
 		_ = sess.Close()
 		return fmt.Errorf("执行 sudo 失败: %w", err)
 	}
-	if _, err := io.WriteString(stdin, password+"\n"); err != nil {
-		_ = sess.Close()
-		return fmt.Errorf("发送 sudo 密码失败: %w", err)
+	if !passwordless {
+		if _, err := io.WriteString(stdin, password+"\n"); err != nil {
+			_ = sess.Close()
+			return fmt.Errorf("发送 sudo 密码失败: %w", err)
+		}
 	}
 
 	client, err := sftp.NewClientPipe(stdout, stdin,
@@ -186,16 +214,29 @@ func (m *Manager) SudoActive(id string) bool {
 	return s.sudoSession != nil
 }
 
-// lockedBuffer collects subprocess output safely across goroutines.
+// lockedBuffer collects subprocess output safely across goroutines with an
+// optional byte limit so a noisy remote stderr cannot grow unbounded.
 type lockedBuffer struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	mu    sync.Mutex
+	buf   strings.Builder
+	limit int
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	if b.limit <= 0 {
+		return b.buf.Write(p)
+	}
+	remain := b.limit - b.buf.Len()
+	if remain > 0 {
+		if len(p) <= remain {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:remain])
+		}
+	}
+	return len(p), nil
 }
 
 func (b *lockedBuffer) String() string {
@@ -765,10 +806,14 @@ func uploadFile(m *Manager, client *sftp.Client, sessionID, transferID string, t
 		ctx:  transferCtx,
 	}
 	pr.flush()
-	if !overwrite {
-		if _, err := client.Stat(remotePath); err == nil {
+	var existingMode os.FileMode
+	var hasExistingMode bool
+	if info, err := client.Stat(remotePath); err == nil {
+		if !overwrite {
 			return 0, fmt.Errorf("远端已存在 %s", remotePath)
 		}
+		existingMode = info.Mode().Perm()
+		hasExistingMode = true
 	}
 	src, err := os.Open(localPath)
 	if err != nil {
@@ -776,7 +821,7 @@ func uploadFile(m *Manager, client *sftp.Client, sessionID, transferID string, t
 	}
 	defer src.Close()
 
-	tmp := remotePath + ".part"
+	tmp := remoteTempPath(remotePath)
 	dst, err := client.Create(tmp)
 	if err != nil {
 		return 0, fmt.Errorf("创建远端文件失败: %w", err)
@@ -801,13 +846,35 @@ func uploadFile(m *Manager, client *sftp.Client, sessionID, transferID string, t
 		_ = client.Remove(tmp)
 		return written, err
 	}
-	if overwrite {
-		_ = client.Remove(remotePath)
+	if hasExistingMode {
+		_ = client.Chmod(tmp, existingMode)
 	}
-	if err := client.Rename(tmp, remotePath); err != nil {
+	if err := atomicReplaceRemoteFile(client, tmp, remotePath, overwrite); err != nil {
+		_ = client.Remove(tmp)
 		return written, fmt.Errorf("重命名远端临时文件失败: %w", err)
 	}
 	return written, nil
+}
+
+func remoteTempPath(remotePath string) string {
+	return remotePath + ".hexshell-" + newID() + ".part"
+}
+
+// atomicReplaceRemoteFile replaces dstPath with tmpPath atomically when the
+// remote SFTP server supports OpenSSH's posix-rename extension, falling back to
+// Remove+Rename only for servers without it.
+func atomicReplaceRemoteFile(client *sftp.Client, tmpPath, dstPath string, overwrite bool) error {
+	if !overwrite {
+		return client.Rename(tmpPath, dstPath)
+	}
+	if err := client.PosixRename(tmpPath, dstPath); err == nil {
+		return nil
+	}
+	if err := client.Rename(tmpPath, dstPath); err == nil {
+		return nil
+	}
+	_ = client.Remove(dstPath)
+	return client.Rename(tmpPath, dstPath)
 }
 
 func uploadTree(m *Manager, client *sftp.Client, sessionID, transferID string, transferCtx context.Context, localRoot, remoteRoot string, overwrite bool, rec *model.SyncRecord) error {
@@ -841,23 +908,28 @@ func uploadTree(m *Manager, client *sftp.Client, sessionID, transferID string, t
 // SFTPReadFile returns up to limit bytes of a remote text file, for preview and
 // for the built-in text editor.
 func (m *Manager) SFTPReadFile(id, remotePath string, limit int) (string, error) {
-	client, err := m.sftpFor(id)
+	raw, err := m.SFTPReadFileBytes(id, remotePath, limit)
 	if err != nil {
 		return "", err
 	}
+	return string(raw), nil
+}
+
+// SFTPReadFileBytes reads up to limit bytes of a remote file for text or binary preview.
+func (m *Manager) SFTPReadFileBytes(id, remotePath string, limit int) ([]byte, error) {
+	client, err := m.sftpFor(id)
+	if err != nil {
+		return nil, err
+	}
 	f, err := client.Open(remotePath)
 	if err != nil {
-		return "", fmt.Errorf("打开远端文件失败: %w", err)
+		return nil, fmt.Errorf("打开远端文件失败: %w", err)
 	}
 	defer f.Close()
 	if limit <= 0 {
 		limit = 2 * 1024 * 1024
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)))
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
+	return io.ReadAll(io.LimitReader(f, int64(limit)))
 }
 
 const maxRemoteTailChunk = 512 * 1024
@@ -926,19 +998,54 @@ func remoteTailWindow(size, offset, limit int64) (start int64, reset, truncated 
 	return start, reset, truncated
 }
 
-// SFTPWriteFile replaces a remote text file with the given content.
+// SFTPWriteFile replaces a remote text file atomically via a temp sibling file
+// while preserving the existing file's permission bits. If the parent directory
+// is not writable (e.g. a writable config file inside a root-owned directory),
+// it falls back to direct in-place writing.
 func (m *Manager) SFTPWriteFile(id, remotePath, content string) error {
 	client, err := m.sftpFor(id)
 	if err != nil {
 		return err
 	}
-	f, err := client.Create(remotePath)
+	existingInfo, statErr := client.Stat(remotePath)
+	tmp := remoteTempPath(remotePath)
+	f, err := client.Create(tmp)
+	if err != nil {
+		if statErr == nil && errors.Is(err, os.ErrPermission) {
+			return writeRemoteFileDirect(client, remotePath, []byte(content))
+		}
+		return fmt.Errorf("创建远端临时文件失败: %w", err)
+	}
+	if _, err := f.Write([]byte(content)); err != nil {
+		_ = f.Close()
+		_ = client.Remove(tmp)
+		return fmt.Errorf("写入远端文件失败: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = client.Remove(tmp)
+		return fmt.Errorf("关闭远端临时文件失败: %w", err)
+	}
+	if statErr == nil && existingInfo != nil {
+		_ = client.Chmod(tmp, existingInfo.Mode().Perm())
+	}
+	if err := atomicReplaceRemoteFile(client, tmp, remotePath, true); err != nil {
+		_ = client.Remove(tmp)
+		return fmt.Errorf("替换远端文件失败: %w", err)
+	}
+	return nil
+}
+
+func writeRemoteFileDirect(client *sftp.Client, remotePath string, data []byte) error {
+	f, err := client.OpenFile(remotePath, os.O_WRONLY|os.O_TRUNC)
 	if err != nil {
 		return fmt.Errorf("写入远端文件失败: %w", err)
 	}
-	defer f.Close()
-	if _, err := f.Write([]byte(content)); err != nil {
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("写入远端文件失败: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("保存远端文件失败: %w", err)
 	}
 	return nil
 }

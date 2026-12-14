@@ -141,11 +141,12 @@ type Asset struct {
 // AssetInput is what the UI submits when creating or updating an asset.
 // Empty Secret fields keep whatever is already stored.
 type AssetInput struct {
-	Asset       Asset  `json:"asset"`
-	Secret      string `json:"secret"` // password or key passphrase
-	ProxySecret string `json:"proxySecret"`
-	JumpSecret  string `json:"jumpSecret"` // bastion key passphrase
-	ClearSecret bool   `json:"clearSecret"`
+	Asset            Asset  `json:"asset"`
+	Secret           string `json:"secret"` // password or key passphrase
+	ProxySecret      string `json:"proxySecret"`
+	JumpSecret       string `json:"jumpSecret"` // bastion key passphrase
+	ClearSecret      bool   `json:"clearSecret"`
+	TrustFingerprint string `json:"trustFingerprint,omitempty"` // explicit host-key replacement during TestAsset
 }
 
 // TunnelInput is the request to create or update a tunnel rule.

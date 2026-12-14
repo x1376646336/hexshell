@@ -5,12 +5,20 @@ import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { ChevronDown, ChevronUp, Clipboard, ClipboardPaste, Search, X } from 'lucide-vue-next'
+import { ArrowDown, ChevronDown, ChevronUp, Clipboard, ClipboardPaste, Search, ShieldAlert, X } from 'lucide-vue-next'
 import '@xterm/xterm/css/xterm.css'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 import { BroadcastWrite, ClientLog, ReadySession, ResizeSession, SessionCwd, WriteSession } from '../../wailsjs/go/main/App'
-import { b64Decode, b64Encode, highlightChunk, type HighlightRuleLike, type SessionDataEvent } from '../lib/api'
+import {
+  b64Decode,
+  b64Encode,
+  highlightChunk,
+  type HighlightRuleLike,
+  type SessionDataEvent,
+} from '../lib/api'
 import { isRemotePathDrag, readRemotePathDragPaths, remotePathsText } from '../lib/remotePathDrag'
+import { shouldRecordTerminalCommand } from '../lib/terminalHistory'
+import { detectDangerousCommand, extractTerminalLineCommand, type DangerousCommandMatch } from '../lib/commandGuard'
 
 const props = defineProps<{
   sessionId: string
@@ -27,6 +35,8 @@ const props = defineProps<{
   copyOnSelect?: boolean
   theme?: 'light' | 'dark'
   pureTerm?: boolean
+  environment?: string
+  hostLabel?: string
 }>()
 
 const emit = defineEmits<{
@@ -35,8 +45,18 @@ const emit = defineEmits<{
   (e: 'feedback', message: string): void
 }>()
 
+interface PendingDangerousCommand {
+  command: string
+  matches: DangerousCommandMatch[]
+  mode: 'enter' | 'execute' | 'paste'
+  payload: string
+  scope: 'prod' | 'broadcast'
+}
+
 const host = ref<HTMLDivElement | null>(null)
 const pendingPaste = ref('')
+const pendingDanger = ref<PendingDangerousCommand | null>(null)
+const dangerCancelBtn = ref<HTMLButtonElement | null>(null)
 const contextMenu = ref<{ x: number; y: number; hasSelection: boolean } | null>(null)
 const contextMenuEl = ref<HTMLElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
@@ -47,6 +67,8 @@ const searchRegex = ref(false)
 const searchWholeWord = ref(false)
 const searchResult = ref({ index: 0, count: 0 })
 const searchError = ref('')
+const isScrolledUp = ref(false)
+const scrollLinesAbove = ref(0)
 
 let term: Terminal | null = null
 let fit: FitAddon | null = null
@@ -54,9 +76,13 @@ let search: SearchAddon | null = null
 let webgl: WebglAddon | null = null
 let searchResultListener: { dispose(): void } | null = null
 let webglContextLossListener: { dispose(): void } | null = null
+let scrollListener: { dispose(): void } | null = null
+let writeParsedListener: { dispose(): void } | null = null
+let bufferChangeListener: { dispose(): void } | null = null
 let offData: (() => void) | null = null
 let observer: ResizeObserver | null = null
 let lineBuffer = ''
+let bypassingGuard = false
 
 const DARK_THEME = {
   background: '#090c12',
@@ -80,9 +106,9 @@ const DARK_THEME = {
   brightMagenta: '#d8b4fe',
   brightCyan: '#7dd3fc',
   brightWhite: '#ffffff',
-  scrollbarSliderBackground: 'rgba(148, 163, 184, 0.28)',
-  scrollbarSliderHoverBackground: 'rgba(148, 163, 184, 0.50)',
-  scrollbarSliderActiveBackground: 'rgba(148, 163, 184, 0.72)',
+  scrollbarSliderBackground: 'transparent',
+  scrollbarSliderHoverBackground: 'transparent',
+  scrollbarSliderActiveBackground: 'transparent',
   overviewRulerBorder: '#00000000',
 }
 
@@ -108,9 +134,9 @@ const LIGHT_THEME = {
   brightMagenta: '#9333ea',
   brightCyan: '#0891b2',
   brightWhite: '#0f172a',
-  scrollbarSliderBackground: 'rgba(90, 107, 117, 0.24)',
-  scrollbarSliderHoverBackground: 'rgba(90, 107, 117, 0.44)',
-  scrollbarSliderActiveBackground: 'rgba(90, 107, 117, 0.66)',
+  scrollbarSliderBackground: 'transparent',
+  scrollbarSliderHoverBackground: 'transparent',
+  scrollbarSliderActiveBackground: 'transparent',
   overviewRulerBorder: '#00000000',
 }
 
@@ -241,17 +267,31 @@ function send(data: string) {
   }
 }
 
+function currentTerminalLine(): string {
+  if (!term) return ''
+  const buffer = term.buffer.active
+  const line = buffer.getLine(buffer.baseY + buffer.cursorY)
+  return line ? line.translateToString(true) : ''
+}
+
 /** Rebuild the command line the user typed so it can be recorded as history. */
 function trackCommand(data: string) {
   if (data.startsWith('\x1b')) return // arrow keys, function keys, mouse reports
+  const alternateBuffer = term?.buffer.active.type === 'alternate'
+  if (alternateBuffer) {
+    lineBuffer = ''
+    return
+  }
   for (const ch of data) {
     if (ch === '\r' || ch === '\n') {
       const command = lineBuffer
       lineBuffer = ''
-      if (command.trim()) emit('command', command)
+      if (shouldRecordTerminalCommand(command, { alternateBuffer, currentLine: currentTerminalLine() })) {
+        emit('command', command)
+      }
     } else if (ch === '\x7f' || ch === '\b') {
       lineBuffer = lineBuffer.slice(0, -1)
-    } else if (ch === '\x03' || ch === '\x15') {
+    } else if (ch === '\x03' || ch === '\x04' || ch === '\x15') {
       lineBuffer = ''
     } else if (ch >= ' ') {
       lineBuffer += ch
@@ -267,6 +307,29 @@ function applyFont() {
   requestAnimationFrame(() => syncSize())
 }
 
+function guardActive(): boolean {
+  if (props.pureTerm) return false
+  if (props.environment === 'prod') return true
+  const ids = props.broadcastIds ?? []
+  return ids.length > 1 && ids.includes(props.sessionId)
+}
+
+function guardScope(): 'prod' | 'broadcast' {
+  const ids = props.broadcastIds ?? []
+  return ids.length > 1 && ids.includes(props.sessionId) ? 'broadcast' : 'prod'
+}
+
+function armDangerGuard(command: string, matches: DangerousCommandMatch[], mode: PendingDangerousCommand['mode'], payload: string) {
+  pendingDanger.value = {
+    command,
+    matches,
+    mode,
+    payload,
+    scope: guardScope(),
+  }
+  void nextTick(() => dangerCancelBtn.value?.focus())
+}
+
 function onPasteEvent(event: ClipboardEvent) {
   const text = event.clipboardData?.getData('text') ?? ''
   if (!text) return
@@ -274,6 +337,13 @@ function onPasteEvent(event: ClipboardEvent) {
   if (props.confirmMultiLinePaste && text.includes('\n')) {
     pendingPaste.value = text
     return
+  }
+  if (guardActive() && /[\r\n]/.test(text)) {
+    const hits = detectDangerousCommand(text)
+    if (hits.length > 0) {
+      armDangerGuard(text.trim(), hits, 'paste', text)
+      return
+    }
   }
   term?.paste(text)
 }
@@ -335,9 +405,8 @@ onMounted(() => {
     fontFamily: props.fontFamily || 'Menlo, Monaco, monospace',
     scrollback: props.scrollback || 10000,
     theme: terminalTheme(),
-    // xterm uses the overview-ruler width as its custom scrollbar width.
-    // Keep the rail subtle so it does not consume a large strip of the pane.
-    overviewRuler: { width: 6 },
+    // Hide the visual scrollbar rail while keeping wheel/trackpad scrollback active.
+    overviewRuler: { width: 0 },
     allowProposedApi: true,
   })
 
@@ -397,6 +466,24 @@ onMounted(() => {
   })
 
   term.onData((data: string) => {
+    if (pendingDanger.value) return
+    if (!bypassingGuard && guardActive() && term?.buffer.active.type !== 'alternate' && !data.startsWith('\x1b')) {
+      if (data === '\r' || data === '\n') {
+        const candidate = lineBuffer.trim() || extractTerminalLineCommand(currentTerminalLine())
+        const hits = detectDangerousCommand(candidate)
+        if (hits.length > 0) {
+          armDangerGuard(candidate, hits, 'enter', data)
+          return
+        }
+      } else if (data.includes('\r') || data.includes('\n')) {
+        const candidate = `${lineBuffer}${data}`.replace(/[\r\n]+/g, '\n').trim()
+        const hits = detectDangerousCommand(candidate)
+        if (hits.length > 0) {
+          armDangerGuard(candidate, hits, 'paste', data)
+          return
+        }
+      }
+    }
     trackCommand(data)
     send(data)
   })
@@ -404,6 +491,9 @@ onMounted(() => {
     if (contextMenu.value) contextMenu.value.hasSelection = term?.hasSelection() ?? false
     if (props.copyOnSelect && term?.hasSelection()) void copySelection()
   })
+  scrollListener = term.onScroll(() => updateScrollState())
+  writeParsedListener = term.onWriteParsed(() => updateScrollState())
+  bufferChangeListener = term.buffer.onBufferChange(() => updateScrollState())
   host.value.addEventListener('paste', onPasteEvent)
   window.addEventListener('pointerdown', closeContextMenuOnPointer)
   window.addEventListener('keydown', onWindowKeydown, true)
@@ -510,6 +600,9 @@ onBeforeUnmount(() => {
   offData?.()
   searchResultListener?.dispose()
   webglContextLossListener?.dispose()
+  scrollListener?.dispose()
+  writeParsedListener?.dispose()
+  bufferChangeListener?.dispose()
   observer?.disconnect()
   if (resizeFitTimer !== null) {
     window.clearTimeout(resizeFitTimer)
@@ -630,12 +723,24 @@ function simulateInput(text: string) {
  * clipboard paste. Bracketed-paste shells deliberately do not execute pasted
  * newlines, which made toolbar commands appear to do nothing.
  */
-function execute(text: string) {
+function executeNow(text: string) {
   if (!text) return
   const normalized = text.replace(/\r\n?/g, '\n').replace(/\n/g, '\r').replace(/\r+$/, '') + '\r'
   trackCommand(normalized)
   send(normalized)
   term?.focus()
+}
+
+function execute(text: string) {
+  if (!text) return
+  if (guardActive()) {
+    const hits = detectDangerousCommand(text)
+    if (hits.length > 0) {
+      armDangerGuard(text.trim(), hits, 'execute', text)
+      return
+    }
+  }
+  executeNow(text)
 }
 
 /** Measured geometry, used by the layout self-check. */
@@ -662,10 +767,73 @@ function getBufferText(maxLines = 400): string {
   return lines.join('\n')
 }
 
+function updateScrollState() {
+  if (!term) {
+    isScrolledUp.value = false
+    scrollLinesAbove.value = 0
+    return
+  }
+  const buffer = term.buffer.active
+  if (buffer.type === 'alternate') {
+    isScrolledUp.value = false
+    scrollLinesAbove.value = 0
+    return
+  }
+  const diff = Math.max(0, buffer.baseY - buffer.viewportY)
+  scrollLinesAbove.value = diff
+  isScrolledUp.value = diff > 2
+}
+
+function scrollToBottom() {
+  term?.scrollToBottom()
+  term?.focus()
+  updateScrollState()
+}
+
+function confirmDanger() {
+  const pending = pendingDanger.value
+  pendingDanger.value = null
+  if (!pending) return
+  if (pending.mode === 'execute') {
+    executeNow(pending.payload)
+    return
+  }
+  if (pending.mode === 'paste') {
+    bypassingGuard = true
+    try {
+      term?.paste(pending.payload)
+    } finally {
+      bypassingGuard = false
+    }
+    term?.focus()
+    return
+  }
+  trackCommand(pending.payload)
+  send(pending.payload)
+  term?.focus()
+}
+
+function cancelDanger() {
+  const pending = pendingDanger.value
+  pendingDanger.value = null
+  if (pending?.mode === 'enter') {
+    lineBuffer = ''
+    send('\x03')
+  }
+  term?.focus()
+}
+
 function confirmPaste() {
   const text = pendingPaste.value
   pendingPaste.value = ''
-  if (text) term?.paste(text)
+  if (text) {
+    bypassingGuard = true
+    try {
+      term?.paste(text)
+    } finally {
+      bypassingGuard = false
+    }
+  }
 }
 
 defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, closeSearch, getSelection, write, simulateInput, execute, getLayout, getBufferText })
@@ -674,6 +842,19 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
 <template>
   <div class="term-wrap">
     <div ref="host" class="term-host" @contextmenu.prevent.stop="openContextMenu" @dragover.capture="onRemotePathDragOver" @drop.capture="onRemotePathDrop"></div>
+
+    <Transition name="glass-popover">
+      <button
+        v-if="isScrolledUp"
+        type="button"
+        class="scroll-bottom-pill"
+        :title="`上方还有 ${scrollLinesAbove} 行新输出，点击回到底部`"
+        @click="scrollToBottom"
+      >
+        <ArrowDown :size="13" />
+        <span>回到底部</span>
+      </button>
+    </Transition>
 
     <Transition name="glass-popover">
     <section v-if="searchOpen" class="terminal-search" role="search" @keydown="onSearchKeydown">
@@ -708,10 +889,59 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
     <div v-if="pendingPaste" class="paste-guard">
       <div class="paste-card">
         <div class="paste-title">多行粘贴内容，请确认</div>
+        <div v-if="guardActive() && detectDangerousCommand(pendingPaste).length" class="danger-tags">
+          <span v-for="hit in detectDangerousCommand(pendingPaste)" :key="hit.id" class="danger-tag">
+            <ShieldAlert :size="12" />{{ hit.label }}
+          </span>
+        </div>
         <pre class="paste-body">{{ pendingPaste.slice(0, 2000) }}</pre>
         <div class="paste-actions">
-          <button class="btn primary" @click="confirmPaste">粘贴</button>
           <button class="btn ghost" @click="pendingPaste = ''">取消</button>
+          <button
+            class="btn"
+            :class="guardActive() && detectDangerousCommand(pendingPaste).length ? 'danger' : 'primary'"
+            @click="confirmPaste"
+          >{{ guardActive() && detectDangerousCommand(pendingPaste).length ? '确认粘贴高危内容' : '粘贴' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="pendingDanger"
+      class="paste-guard danger-guard"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="danger-guard-title"
+      @keydown.esc.prevent="cancelDanger"
+    >
+      <div class="paste-card danger-card">
+        <div class="danger-head">
+          <span class="danger-icon" aria-hidden="true"><ShieldAlert :size="18" /></span>
+          <div>
+            <div id="danger-guard-title" class="paste-title">
+              {{ pendingDanger.scope === 'broadcast' ? '多端广播高危命令拦截' : '生产环境高危命令拦截' }}
+            </div>
+            <p class="danger-sub">
+              {{
+                pendingDanger.scope === 'broadcast'
+                  ? `当前已开启输入广播（${props.broadcastIds?.length ?? 0} 个会话），该命令将同时下发至多台主机`
+                  : `当前主机「${props.hostLabel || '生产环境'}」标记为生产环境，请确认风险后再执行`
+              }}
+            </p>
+          </div>
+        </div>
+        <div class="danger-tags">
+          <span v-for="hit in pendingDanger.matches" :key="hit.id" class="danger-tag" :title="hit.reason">
+            {{ hit.label }}
+          </span>
+        </div>
+        <pre class="paste-body danger-body">{{ pendingDanger.command.slice(0, 1200) }}</pre>
+        <p class="danger-reason">{{ pendingDanger.matches[0]?.reason }}</p>
+        <div class="paste-actions">
+          <button ref="dangerCancelBtn" type="button" class="btn ghost" @click="cancelDanger">
+            {{ pendingDanger.mode === 'enter' ? '取消并中断 (^C)' : '取消执行' }}
+          </button>
+          <button type="button" class="btn danger" @click="confirmDanger">确认仍要执行</button>
         </div>
       </div>
     </div>
@@ -750,7 +980,7 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
   width: 100%;
   height: 100%;
   box-sizing: border-box;
-  padding: 10px 8px 10px 12px;
+  padding: 10px 12px;
   background: var(--terminal-bg);
 }
 
@@ -759,6 +989,71 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
   height: 100%;
   padding: 0;
   background: transparent;
+}
+
+.term-host :deep(.xterm-viewport) {
+  scrollbar-width: none;
+}
+
+.term-host :deep(.xterm-viewport::-webkit-scrollbar) {
+  display: none !important;
+}
+
+.term-host :deep(.xterm-scrollable-element > .scrollbar.vertical) {
+  width: 7px !important;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.term-wrap:hover :deep(.xterm-scrollable-element > .scrollbar.vertical),
+.term-host :deep(.xterm-scrollable-element > .scrollbar.vertical.visible),
+.term-host :deep(.xterm-scrollable-element > .scrollbar.vertical:hover) {
+  opacity: 0.9;
+}
+
+.term-host :deep(.xterm-scrollable-element > .scrollbar.vertical > .slider) {
+  width: 5px !important;
+  left: 1px !important;
+  border-radius: 999px;
+  background: var(--scrollbar) !important;
+}
+
+.term-host :deep(.xterm-scrollable-element > .scrollbar.vertical > .slider:hover),
+.term-host :deep(.xterm-scrollable-element > .scrollbar.vertical > .slider.active) {
+  background: var(--scrollbar-hover) !important;
+}
+
+.scroll-bottom-pill {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 550;
+  box-shadow: var(--shadow-popover);
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out), border-color 160ms ease, color 160ms ease;
+}
+
+.scroll-bottom-pill:hover {
+  color: var(--accent);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.scroll-bottom-pill:active {
+  transform: translateY(0);
 }
 
 .terminal-search {
@@ -923,18 +1218,95 @@ defineExpose({ copySelection, pasteFromClipboard, clear, focus, openSearch, clos
   position: absolute;
   inset: 0;
   background: var(--overlay);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
   z-index: 20;
 }
 
 .paste-card {
-  width: min(560px, 86%);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 16px 18px;
+  width: min(560px, 88%);
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 16px;
+  padding: 18px 20px;
   box-shadow: var(--shadow-popover);
+}
+
+.danger-card {
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--glass-stroke));
+}
+
+.danger-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.danger-icon {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+}
+
+.danger-head .paste-title {
+  margin-bottom: 3px;
+  color: var(--danger);
+}
+
+.danger-sub {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.danger-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.danger-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger-text);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+
+.danger-body {
+  border-color: var(--danger-border);
+  margin-bottom: 8px;
+}
+
+.danger-reason {
+  margin: 0 0 14px;
+  font-size: 11.5px;
+  color: var(--muted-strong);
+  line-height: 1.5;
+}
+
+.btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
 }
 
 .paste-title {

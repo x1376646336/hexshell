@@ -19,21 +19,28 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/transform"
 
 	"hexshell/internal/model"
 )
 
 const (
-	readChunk        = 32 * 1024
-	maxPendingBytes  = 512 * 1024
-	defaultTimeout   = 12 * time.Second
-	defaultKeep      = 30 * time.Second
-	defaultAuthWait  = 60 * time.Second
-	bootstrapMarker  = "\x1b]777;hexshell-bootstrap\x07"
-	outputFlushDelay = 10 * time.Millisecond
-	outputFlushBytes = 256 * 1024
+	readChunk             = 32 * 1024
+	maxPendingBytes       = 512 * 1024
+	bootstrapMaxBytes     = 256 * 1024
+	defaultBootstrapWait  = 3 * time.Second
+	defaultTimeout        = 12 * time.Second
+	defaultKeep           = 30 * time.Second
+	defaultAuthWait       = 60 * time.Second
+	defaultCommandTimeout = 30 * time.Second
+	maxRunCommandBytes    = 2 * 1024 * 1024
+	bootstrapMarker       = "\x1b]777;hexshell-bootstrap\x07"
+	outputFlushDelay      = 10 * time.Millisecond
+	outputFlushBytes      = 256 * 1024
 )
 
 // Session is a live SSH shell plus everything attached to it.
@@ -45,6 +52,7 @@ type Session struct {
 
 	client  *ssh.Client
 	session *ssh.Session
+	stdinMu sync.Mutex
 	stdin   io.WriteCloser
 	// cleanup comes from connect: it closes the SSH client and, for jump
 	// connections, the bastion client as well.
@@ -58,12 +66,13 @@ type Session struct {
 	outBuf   []byte
 	outTimer *time.Timer
 
-	mu           sync.Mutex
-	once         sync.Once
-	ready        bool
-	bootstrapped bool
-	pending      [][]byte
-	pendingBytes int
+	mu             sync.Mutex
+	once           sync.Once
+	ready          bool
+	bootstrapped   bool
+	bootstrapTimer *time.Timer
+	pending        [][]byte
+	pendingBytes   int
 
 	cfg   Config
 	codec *codec
@@ -107,6 +116,7 @@ type Manager struct {
 	authMu            sync.Mutex
 	authPrompts       map[string]*authPromptWaiter
 	authPromptTimeout time.Duration
+	bootstrapTimeout  time.Duration
 
 	transferMu sync.Mutex
 	transfers  map[string]transferTask
@@ -133,6 +143,7 @@ func NewManager() *Manager {
 		sessions:          make(map[string]*Session),
 		authPrompts:       make(map[string]*authPromptWaiter),
 		authPromptTimeout: defaultAuthWait,
+		bootstrapTimeout:  defaultBootstrapWait,
 		transfers:         make(map[string]transferTask),
 	}
 }
@@ -334,10 +345,17 @@ func (m *Manager) Open(cfg Config) (model.SessionInfo, error) {
 		return model.SessionInfo{}, fmt.Errorf("创建会话失败: %w", err)
 	}
 
+	echoMode := uint32(0)
+	if cfg.EnabledPureTerm {
+		// Pure terminal sessions target network appliances, bastion menus and
+		// restricted shells where we must not inject POSIX bootstrap commands
+		// or suppress local echo.
+		echoMode = 1
+	}
 	modes := ssh.TerminalModes{
 		// Keep bootstrap commands out of the user's terminal. bootstrap restores
 		// echo before any configured initial command is executed.
-		ssh.ECHO:          0,
+		ssh.ECHO:          echoMode,
 		ssh.TTY_OP_ISPEED: 14400,
 		ssh.TTY_OP_OSPEED: 14400,
 	}
@@ -380,17 +398,18 @@ func (m *Manager) Open(cfg Config) (model.SessionInfo, error) {
 	}
 
 	s := &Session{
-		ID:      newID(),
-		AssetID: cfg.AssetID,
-		Title:   cfg.Title,
-		Opened:  time.Now(),
-		client:  client,
-		session: sess,
-		stdin:   stdin,
-		cleanup: cleanup,
-		cfg:     cfg,
-		codec:   codec,
-		tunnels: map[string]*runningTunnel{},
+		ID:           newID(),
+		AssetID:      cfg.AssetID,
+		Title:        cfg.Title,
+		Opened:       time.Now(),
+		client:       client,
+		session:      sess,
+		stdin:        stdin,
+		cleanup:      cleanup,
+		bootstrapped: cfg.EnabledPureTerm,
+		cfg:          cfg,
+		codec:        codec,
+		tunnels:      map[string]*runningTunnel{},
 	}
 	if s.Title == "" {
 		s.Title = cfg.User + "@" + cfg.Host
@@ -406,6 +425,16 @@ func (m *Manager) Open(cfg Config) (model.SessionInfo, error) {
 		}
 	}
 
+	if !cfg.EnabledPureTerm {
+		wait := m.bootstrapTimeout
+		if wait <= 0 {
+			wait = defaultBootstrapWait
+		}
+		s.mu.Lock()
+		s.bootstrapTimer = time.AfterFunc(wait, func() { m.releaseBootstrap(s) })
+		s.mu.Unlock()
+	}
+
 	go m.pump(s, stdout)
 	go m.pump(s, stderr)
 	go m.keepalive(s)
@@ -414,8 +443,11 @@ func (m *Manager) Open(cfg Config) (model.SessionInfo, error) {
 		m.finishSession(s.ID, exitReason(err), shouldReconnect(err))
 	}()
 
-	// Apply shell configuration after the shell exists.
-	go m.bootstrap(s)
+	// Apply shell configuration after the shell exists, unless pure terminal
+	// mode explicitly opts out of shell probing/injection.
+	if !cfg.EnabledPureTerm {
+		go m.bootstrap(s)
+	}
 
 	return model.SessionInfo{
 		ID:        s.ID,
@@ -546,7 +578,9 @@ func exitReason(err error) string {
 
 func (m *Manager) pump(s *Session, r io.Reader) {
 	if s.codec != nil {
-		r = transform.NewReader(r, s.codec.decoder)
+		// Each stream goroutine gets its own decoder instance because
+		// transform.Transformer keeps mutable decoding state.
+		r = transform.NewReader(r, s.codec.newDecoder())
 	}
 	buf := make([]byte, readChunk)
 	for {
@@ -584,24 +618,34 @@ func (m *Manager) deliver(id string, chunk []byte) {
 
 	s.mu.Lock()
 	if !s.bootstrapped || !s.ready {
-		if s.pendingBytes+len(chunk) <= maxPendingBytes {
+		if !s.bootstrapped {
 			s.pending = append(s.pending, chunk)
 			s.pendingBytes += len(chunk)
-		}
 
-		if !s.bootstrapped {
 			buffered := bytes.Join(s.pending, nil)
 			cleaned, complete := cleanBootstrapOutput(buffered)
-			if !complete {
+			switch {
+			case complete:
+				s.bootstrapped = true
+				stopTimerLocked(&s.bootstrapTimer)
+				s.pending = nil
+				s.pendingBytes = len(cleaned)
+				if len(cleaned) > 0 {
+					s.pending = append(s.pending, cleaned)
+				}
+			case s.pendingBytes >= bootstrapMaxBytes:
+				// Non-POSIX shells, bastion menus or forced commands never emit
+				// the private bootstrap marker; stop holding output instead of
+				// dropping bytes or showing a blank terminal.
+				s.bootstrapped = true
+				stopTimerLocked(&s.bootstrapTimer)
+			default:
 				s.mu.Unlock()
 				return
 			}
-			s.bootstrapped = true
-			s.pending = nil
-			s.pendingBytes = len(cleaned)
-			if len(cleaned) > 0 {
-				s.pending = append(s.pending, cleaned)
-			}
+		} else if s.pendingBytes+len(chunk) <= maxPendingBytes {
+			s.pending = append(s.pending, chunk)
+			s.pendingBytes += len(chunk)
 		}
 
 		if !s.ready {
@@ -620,6 +664,40 @@ func (m *Manager) deliver(id string, chunk []byte) {
 	}
 	s.mu.Unlock()
 	m.emit(s, chunk)
+}
+
+func stopTimerLocked(t **time.Timer) {
+	if *t != nil {
+		(*t).Stop()
+		*t = nil
+	}
+}
+
+// releaseBootstrap gives up waiting for the private bootstrap marker after a
+// bounded grace period so non-POSIX shells and interactive bastion menus never
+// stall on a blank screen.
+func (m *Manager) releaseBootstrap(s *Session) {
+	if _, ok := m.get(s.ID); !ok {
+		return
+	}
+	s.mu.Lock()
+	if s.bootstrapped {
+		s.mu.Unlock()
+		return
+	}
+	s.bootstrapped = true
+	stopTimerLocked(&s.bootstrapTimer)
+	if !s.ready {
+		s.mu.Unlock()
+		return
+	}
+	pending := s.pending
+	s.pending = nil
+	s.pendingBytes = 0
+	s.mu.Unlock()
+	for _, buffered := range pending {
+		m.emit(s, buffered)
+	}
 }
 
 // cleanBootstrapOutput removes the private bootstrap marker and the stale
@@ -730,19 +808,21 @@ func (m *Manager) Ready(id string) error {
 }
 
 // Write forwards terminal input to the remote shell.
+// stdin writes are serialised on stdinMu instead of s.mu so remote TCP backpressure
+// never stalls output delivery or Ready().
 func (m *Manager) Write(id string, data []byte) error {
 	s, ok := m.get(id)
 	if !ok {
 		return fmt.Errorf("会话 %s 不存在", id)
 	}
+	s.stdinMu.Lock()
+	defer s.stdinMu.Unlock()
 	if s.codec != nil {
 		encoded, _, err := transform.Bytes(s.codec.encoder, data)
 		if err == nil {
 			data = encoded
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	_, err := s.stdin.Write(data)
 	return err
 }
@@ -818,6 +898,9 @@ func (m *Manager) finishSession(id, reason string, reconnect bool) {
 	}
 	var tunnelIDs []string
 	s.once.Do(func() {
+		s.mu.Lock()
+		stopTimerLocked(&s.bootstrapTimer)
+		s.mu.Unlock()
 		// Deliver whatever terminal output is still buffered before the UI
 		// stops listening for this session.
 		s.flushOutput(m)
@@ -826,7 +909,7 @@ func (m *Manager) finishSession(id, reason string, reconnect bool) {
 			_ = s.client.Close()
 		}
 		tunnelIDs = m.stopSessionTunnels(s)
-		m.SFTPClose(s.ID)
+		m.closeSessionSFTP(s)
 		s.recMu.Lock()
 		if s.rec != nil {
 			s.rec.close()
@@ -880,20 +963,81 @@ func (m *Manager) keepalive(s *Session) {
 	}
 }
 
-// RunCommand executes a one-off command over the session's connection, used by
-// features such as uploading a public key.
+// RunCommand executes a one-off command over the session's connection with a
+// default timeout and bounded output capture.
 func (m *Manager) RunCommand(sessionID, command string) (string, error) {
+	return m.RunCommandWithTimeout(sessionID, command, defaultCommandTimeout)
+}
+
+// RunCommandWithTimeout executes a one-off command over the session's SSH
+// connection and cancels it if the remote host stalls beyond timeout.
+func (m *Manager) RunCommandWithTimeout(sessionID, command string, timeout time.Duration) (string, error) {
 	s, ok := m.get(sessionID)
 	if !ok {
 		return "", fmt.Errorf("会话 %s 不存在", sessionID)
+	}
+	if timeout <= 0 {
+		timeout = defaultCommandTimeout
 	}
 	sess, err := s.client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("创建命令通道失败: %w", err)
 	}
 	defer sess.Close()
-	out, err := sess.CombinedOutput(command)
-	return string(out), err
+
+	out := &limitedBuffer{limit: maxRunCommandBytes}
+	sess.Stdout = out
+	sess.Stderr = out
+	if err := sess.Start(command); err != nil {
+		return out.String(), err
+	}
+	done := make(chan error, 1)
+	go func() { done <- sess.Wait() }()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return out.String(), err
+	case <-timer.C:
+		_ = sess.Close()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
+		return out.String(), fmt.Errorf("远端命令执行超时（%s）", timeout)
+	}
+}
+
+// limitedBuffer captures command output up to a hard byte cap so runaway
+// remote output cannot exhaust desktop memory.
+type limitedBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.limit <= 0 {
+		return b.buf.Write(p)
+	}
+	remain := b.limit - b.buf.Len()
+	if remain > 0 {
+		if len(p) <= remain {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:remain])
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // Cwd reports the last working directory the remote shell announced.
@@ -1048,23 +1192,35 @@ func sanitizeName(name string) string {
 // ---------- charset ----------
 
 type codec struct {
-	decoder transform.Transformer
+	enc     encoding.Encoding
 	encoder transform.Transformer
+}
+
+func (c *codec) newDecoder() transform.Transformer {
+	return c.enc.NewDecoder()
 }
 
 // newCodec returns a nil codec for UTF-8/auto, meaning "pass bytes through".
 func newCodec(charset string) (*codec, error) {
+	var enc encoding.Encoding
 	switch strings.ToLower(strings.TrimSpace(charset)) {
 	case "", "auto", "utf-8", "utf8":
 		return nil, nil
-	case "gbk", "gb2312", "gb18030":
-		return &codec{
-			decoder: simplifiedchinese.GBK.NewDecoder(),
-			encoder: simplifiedchinese.GBK.NewEncoder(),
-		}, nil
+	case "gbk", "gb2312":
+		enc = simplifiedchinese.GBK
+	case "gb18030":
+		enc = simplifiedchinese.GB18030
+	case "big5":
+		enc = traditionalchinese.Big5
+	case "iso-8859-1", "latin1", "latin-1":
+		enc = charmap.ISO8859_1
 	default:
-		return nil, fmt.Errorf("暂不支持编码 %q（可用: auto、utf-8、gbk）", charset)
+		return nil, fmt.Errorf("暂不支持编码 %q（可用: auto、UTF-8、GB18030、GBK、BIG5、ISO-8859-1）", charset)
 	}
+	return &codec{
+		enc:     enc,
+		encoder: enc.NewEncoder(),
+	}, nil
 }
 
 // ---------- OSC 7 parsing ----------

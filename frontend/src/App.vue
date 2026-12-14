@@ -1,40 +1,32 @@
 <script lang="ts" setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ChevronDown,
   ChevronRight,
-  Clipboard,
-  ClipboardPaste,
+  CircleDot,
   Copy,
   Download,
-  Eraser,
   FileUp,
   Folder,
   FolderPlus,
   History,
-  KeyRound,
   EllipsisVertical,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
   Pencil,
   Plus,
-  Power,
   RadioTower,
-  RotateCcw,
-  Rows2,
   Search,
   Settings as SettingsIcon,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Star,
   Trash2,
   Upload,
-  Waypoints,
   X,
   Zap,
-  Columns2,
-  Keyboard,
   Moon,
   Sun,
   Terminal,
@@ -64,7 +56,6 @@ import {
   Sessions,
   Settings,
   SftpAsRoot,
-  SftpList,
   SftpUploadMany,
   SaveSettings,
   SetNativeShortcutsEnabled,
@@ -84,24 +75,12 @@ import {
   WindowSetSystemDefaultTheme,
 } from '../wailsjs/runtime/runtime'
 import WorkspaceHome from './components/WorkspaceHome.vue'
-import AssetEditor from './components/AssetEditor.vue'
-import AuthPromptDialog from './components/AuthPromptDialog.vue'
-import BatchEditDialog from './components/BatchEditDialog.vue'
-import DeployJarDialog from './components/DeployJarDialog.vue'
-import ExternalLaunchDialog from './components/ExternalLaunchDialog.vue'
-import HistoryPopup from './components/HistoryPopup.vue'
-import ImportDialog from './components/ImportDialog.vue'
 import LensIntro from './components/LensIntro.vue'
-import ParamDialog from './components/ParamDialog.vue'
-import QuickCmdDialog from './components/QuickCmdDialog.vue'
-import RemoteStatsRail from './components/RemoteStatsRail.vue'
-import SettingsDialog from './components/SettingsDialog.vue'
-import SftpPanel from './components/SftpPanel.vue'
-import TerminalPane from './components/TerminalPane.vue'
 import ThinkingOrb from './components/ThinkingOrb.vue'
-import TunnelManager from './components/TunnelManager.vue'
+import type { TabContextDescriptor } from './components/SessionContextMenus.vue'
 import hexShellLogo from './assets/images/hexshell-logo.png'
-import { resolvePointerOrigin, runThemeTransition, setupPointerEffects, triggerThemeCrossfade } from './lib/motion'
+import { resolveViewportCenterOrigin, runThemeTransition, setupPointerEffects, triggerThemeCrossfade, warmupPondRipple } from './lib/motion'
+import { builtInHighlightRules, resolveUiFontFamily, type ResolvedTheme } from './lib/highlightPresets'
 import {
   applyParams,
   b64Encode,
@@ -118,6 +97,24 @@ import {
   type TunnelStatusEvent,
 } from './lib/api'
 
+const AssetEditor = defineAsyncComponent(() => import('./components/AssetEditor.vue'))
+const AuthPromptDialog = defineAsyncComponent(() => import('./components/AuthPromptDialog.vue'))
+const BatchEditDialog = defineAsyncComponent(() => import('./components/BatchEditDialog.vue'))
+const DeployJarDialog = defineAsyncComponent(() => import('./components/DeployJarDialog.vue'))
+const ExternalLaunchDialog = defineAsyncComponent(() => import('./components/ExternalLaunchDialog.vue'))
+const HistoryPopup = defineAsyncComponent(() => import('./components/HistoryPopup.vue'))
+const ImportDialog = defineAsyncComponent(() => import('./components/ImportDialog.vue'))
+const ParamDialog = defineAsyncComponent(() => import('./components/ParamDialog.vue'))
+const QuickCmdDialog = defineAsyncComponent(() => import('./components/QuickCmdDialog.vue'))
+const QuickCmdPopover = defineAsyncComponent(() => import('./components/QuickCmdPopover.vue'))
+const RemoteStatsRail = defineAsyncComponent(() => import('./components/RemoteStatsRail.vue'))
+const SessionContextMenus = defineAsyncComponent(() => import('./components/SessionContextMenus.vue'))
+const SettingsDialog = defineAsyncComponent(() => import('./components/SettingsDialog.vue'))
+const SftpPanel = defineAsyncComponent(() => import('./components/SftpPanel.vue'))
+const TerminalPane = defineAsyncComponent(() => import('./components/TerminalPane.vue'))
+const TunnelManager = defineAsyncComponent(() => import('./components/TunnelManager.vue'))
+const WorkspaceActionModals = defineAsyncComponent(() => import('./components/WorkspaceActionModals.vue'))
+
 type Toast = { id: number; kind: 'info' | 'error'; text: string }
 type DeployTarget = { sessionId: string; host: string; dir: string; jar: string }
 type Layout = 'single' | 'h' | 'v'
@@ -131,6 +128,7 @@ type Tab = {
   cwd: string
   recording: boolean
   recPath: string
+  recStartedAt?: number
   sftpOpen: boolean
   connecting?: boolean
   connectError?: string
@@ -147,17 +145,8 @@ type TabContextMenu = {
   y: number
 }
 type ThemeMode = 'system' | 'light' | 'dark'
-type ResolvedTheme = 'light' | 'dark'
 
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
-const DEFAULT_UI_FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', sans-serif"
-const LEGACY_BARE_NOTO_FONT = '"Noto Sans SC", "Source Han Sans SC", sans-serif'
-
-function resolveUiFontFamily(fontFamily?: string): string {
-  const trimmed = (fontFamily ?? '').trim()
-  if (!trimmed || trimmed === LEGACY_BARE_NOTO_FONT) return DEFAULT_UI_FONT
-  return trimmed
-}
 
 const assets = ref<model.Asset[]>([])
 const runtimeUnavailable = ref(!hasWailsRuntime())
@@ -205,29 +194,31 @@ const quickList = ref<model.QuickCmd[]>([])
 const quickLoading = ref(false)
 const quickError = ref('')
 const quickButtonRef = ref<HTMLButtonElement | null>(null)
-const quickMenuRef = ref<HTMLElement | null>(null)
-const quickMenuStyle = ref<Record<string, string>>({})
 const tabContextMenu = ref<TabContextMenu | null>(null)
-const tabContextMenuRef = ref<HTMLElement | null>(null)
-const tabContextMenuStyle = ref<Record<string, string>>({})
 const sessionMenuOpen = ref(false)
 const sessionMoreButtonRef = ref<HTMLButtonElement | null>(null)
-const sessionMenuRef = ref<HTMLElement | null>(null)
-const sessionMenuStyle = ref<Record<string, string>>({})
 const broadcastOpen = ref(false)
 const broadcastTargets = ref<string[]>([])
 const deployTarget = ref<DeployTarget | null>(null)
 const batchCmdOpen = ref(false)
-const batchCmd = ref('')
+const batchTargetsNeedGuard = computed(() => {
+  if (broadcastTargets.value.length > 1) return true
+  return tabs.value.some(
+    (tab) => tabEnvironment(tab) === 'prod' && tab.panes.some((pane) => broadcastTargets.value.includes(pane)),
+  )
+})
 const confirming = ref('')
 const closeConfirmTab = ref<Tab | null>(null)
 const categoryOpen = ref(false)
-const categoryName = ref('')
 const categoryError = ref('')
 const categorySaving = ref(false)
 const rootBusy = ref(false)
+const sudoSessions = ref<Record<string, boolean>>({})
 const statsCollapsed = ref(false)
 const sidebarCollapsed = ref(false)
+const sidebarUserToggled = ref(false)
+const nowTick = ref(Date.now())
+let recordClockTimer: number | null = null
 const appShellRef = ref<HTMLElement | null>(null)
 let stopPointerEffects: (() => void) | null = null
 // The reason the last connection attempt failed. A toast disappears after a few
@@ -235,6 +226,20 @@ let stopPointerEffects: (() => void) | null = null
 const lastError = ref('')
 // SFTP panel handle, used to route dropped files to the directory it shows.
 const sftpRef = ref<any>(null)
+const transferState = ref({ running: 0, total: 0, open: false })
+
+function toggleTransferDialog() {
+  const tab = activeTab.value
+  if (!tab || pureTerm.value) return
+  if (!tab.sftpOpen) {
+    tab.sftpOpen = true
+    void nextTick(() => {
+      sftpRef.value?.openTransferDetails?.()
+    })
+    return
+  }
+  sftpRef.value?.toggleTransferDetails?.()
+}
 // Panel width is a user preference; it is persisted in settings.
 const panelWidth = ref(420)
 const panelResizing = ref(false)
@@ -249,21 +254,41 @@ const resolvedTheme = computed<ResolvedTheme>(() =>
   themeMode.value === 'system' ? (systemDark.value ? 'dark' : 'light') : themeMode.value,
 )
 
+let nativeThemeSyncTimer: number | null = null
+
+function syncNativeWindowTheme(mode: ThemeMode, resolved: ResolvedTheme) {
+  if (!hasWailsRuntime()) return
+  if (resolved === 'light') WindowSetBackgroundColour(220, 227, 236, 255)
+  else WindowSetBackgroundColour(9, 11, 14, 255)
+  if (mode === 'system') WindowSetSystemDefaultTheme()
+  else if (mode === 'light') WindowSetLightTheme()
+  else WindowSetDarkTheme()
+}
+
 watch(
   [themeMode, resolvedTheme],
   ([mode, resolved], oldVal) => {
-    if (oldVal && oldVal[1] !== resolved && !document.documentElement.classList.contains('theme-view-transition')) {
+    const inWaterTransition = document.documentElement.classList.contains('theme-view-transition')
+    if (oldVal && oldVal[1] !== resolved && !inWaterTransition) {
       triggerThemeCrossfade(380)
     }
     document.documentElement.dataset.theme = resolved
     document.documentElement.dataset.themeMode = mode
     document.documentElement.style.colorScheme = resolved
     if (!hasWailsRuntime()) return
-    if (resolved === 'light') WindowSetBackgroundColour(220, 227, 236, 255)
-    else WindowSetBackgroundColour(9, 11, 14, 255)
-    if (mode === 'system') WindowSetSystemDefaultTheme()
-    else if (mode === 'light') WindowSetLightTheme()
-    else WindowSetDarkTheme()
+    if (nativeThemeSyncTimer !== null) {
+      window.clearTimeout(nativeThemeSyncTimer)
+      nativeThemeSyncTimer = null
+    }
+    if (inWaterTransition) {
+      // Wait until the expanding water ripple approaches the top window chrome before switching native chrome.
+      nativeThemeSyncTimer = window.setTimeout(() => {
+        nativeThemeSyncTimer = null
+        syncNativeWindowTheme(mode, resolved)
+      }, 420)
+    } else {
+      syncNativeWindowTheme(mode, resolved)
+    }
   },
   { immediate: true },
 )
@@ -303,6 +328,7 @@ const allVisibleBatchSelected = computed(
   () => visibleBatchIds.value.length > 0 && visibleBatchIds.value.every((id) => batchIds.value.includes(id)),
 )
 
+const quickCollapsed = ref(false)
 const connectionsCollapsed = ref(false)
 const collapsedGroups = ref<Record<string, boolean>>({})
 const environmentOrder = ['prod', 'test', 'dev', 'auto', 'none']
@@ -358,9 +384,9 @@ function toggleAssetGroup(key: string) {
   }
 }
 
-async function createCategory() {
+async function createCategory(rawName: string) {
   if (categorySaving.value) return
-  const name = categoryName.value.trim()
+  const name = rawName.trim()
   categoryError.value = ''
   if (!name) {
     categoryError.value = '请输入分类名称'
@@ -374,7 +400,6 @@ async function createCategory() {
   categorySaving.value = true
   try {
     await SaveSettings(settings.value)
-    categoryName.value = ''
     categoryOpen.value = false
     connectionsCollapsed.value = false
     collapsedGroups.value = { ...collapsedGroups.value, [`category:${name}`]: true }
@@ -391,6 +416,85 @@ const activeAsset = computed(() => {
   const tab = activeTab.value
   return tab ? assets.value.find((a) => a.id === tab.assetId) ?? null : null
 })
+function tabAsset(tab: Tab): model.Asset | null {
+  return assets.value.find((a) => a.id === tab.assetId) ?? null
+}
+function tabEnvironment(tab: Tab): string {
+  return tabAsset(tab)?.environment || ''
+}
+function envBadgeShort(env?: string): string {
+  if (env === 'prod') return 'PROD'
+  if (env === 'test') return 'TEST'
+  if (env === 'dev') return 'DEV'
+  return ''
+}
+const activeEnvironment = computed(() => activeAsset.value?.environment || '')
+const isRootSftpActive = computed(() => Boolean(focusedPane.value && sudoSessions.value[focusedPane.value]))
+const hasActiveRecording = computed(() => tabs.value.some((tab) => tab.recording))
+
+function recordingElapsed(tab: Tab): string {
+  if (!tab.recording || !tab.recStartedAt) return ''
+  const secs = Math.max(0, Math.floor((nowTick.value - tab.recStartedAt) / 1000))
+  const mm = String(Math.floor(secs / 60)).padStart(2, '0')
+  const ss = String(secs % 60).padStart(2, '0')
+  return `${mm}:${ss}`
+}
+
+watch(
+  hasActiveRecording,
+  (active) => {
+    if (recordClockTimer !== null) {
+      window.clearInterval(recordClockTimer)
+      recordClockTimer = null
+    }
+    if (active) {
+      nowTick.value = Date.now()
+      recordClockTimer = window.setInterval(() => {
+        nowTick.value = Date.now()
+      }, 1000)
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  focusedPane,
+  async (pane) => {
+    if (!pane || pureTerm.value || !hasWailsRuntime()) return
+    try {
+      const active = await SudoActive(pane)
+      sudoSessions.value = { ...sudoSessions.value, [pane]: Boolean(active) }
+    } catch {
+      // Optional status cue.
+    }
+  },
+  { immediate: true },
+)
+
+function toggleSidebar() {
+  sidebarUserToggled.value = true
+  sidebarCollapsed.value = !sidebarCollapsed.value
+}
+
+function syncResponsiveSidebar() {
+  if (sidebarUserToggled.value) return
+  if (tabs.value.length > 0 && window.innerWidth <= 1180) {
+    sidebarCollapsed.value = true
+  } else if (window.innerWidth > 1180) {
+    sidebarCollapsed.value = false
+  }
+}
+
+watch(
+  () => tabs.value.length > 0,
+  (hasSessions) => {
+    if (!hasSessions) {
+      if (!sidebarUserToggled.value) sidebarCollapsed.value = false
+      return
+    }
+    syncResponsiveSidebar()
+  },
+)
 const activeAuthPrompt = computed(() => authPrompts.value[0] ?? null)
 const activeExternalLaunch = computed(() => externalLaunches.value[0] ?? null)
 
@@ -544,50 +648,6 @@ function tabHasOpeningPane(tab: Tab): boolean {
   return tab.panes.some((id) => Boolean(openingPanes.value[id]))
 }
 
-function builtInHighlightRules(theme: ResolvedTheme): HighlightRuleLike[] {
-  const colors =
-    theme === 'light'
-      ? { error: '#c53c43', warning: '#a16207', success: '#147e52', link: '#165ecc', info: '#0e7490' }
-      : { error: '#ff7b83', warning: '#f5c451', success: '#58d68d', link: '#61afef', info: '#56b6c2' }
-  return [
-    {
-      pattern: '(?:错误|失败|拒绝|异常)|\\b(?:error|errors|failed|failure|fatal|denied|invalid|panic|exception)\\b',
-      color: colors.error,
-      regex: true,
-      caseSensitive: false,
-      enabled: true,
-    },
-    {
-      pattern: '(?:警告|注意)|\\b(?:warn(?:ing)?|deprecated|restart required)\\b',
-      color: colors.warning,
-      regex: true,
-      caseSensitive: false,
-      enabled: true,
-    },
-    {
-      pattern: '(?:成功|完成|正常)|\\b(?:success(?:ful)?|succeeded|done|completed|active|running|ok)\\b',
-      color: colors.success,
-      regex: true,
-      caseSensitive: false,
-      enabled: true,
-    },
-    {
-      pattern: 'https?://[^\\s]+',
-      color: colors.link,
-      regex: true,
-      caseSensitive: false,
-      enabled: true,
-    },
-    {
-      pattern: '\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b|(?:~|/)[A-Za-z0-9._~@%+,:=-]+(?:/[A-Za-z0-9._~@%+,:=-]+)*',
-      color: colors.info,
-      regex: true,
-      caseSensitive: false,
-      enabled: true,
-    },
-  ]
-}
-
 const activeRules = computed<HighlightRuleLike[]>(() => {
   const custom = settings.value.highlightRules ?? []
   return custom.length > 0 ? custom : builtInHighlightRules(resolvedTheme.value)
@@ -650,20 +710,6 @@ async function loadQuickCommands(showError = false) {
   }
 }
 
-function positionQuickMenu() {
-  const anchor = quickButtonRef.value
-  if (!anchor) return
-  const rect = anchor.getBoundingClientRect()
-  const width = Math.min(336, window.innerWidth - 16)
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-  quickMenuStyle.value = {
-    left: `${Math.round(left)}px`,
-    top: `${Math.round(rect.bottom + 6)}px`,
-    width: `${Math.round(width)}px`,
-    maxHeight: `${Math.max(180, Math.round(window.innerHeight - rect.bottom - 14))}px`,
-  }
-}
-
 async function toggleQuickMenu() {
   if (quickMenuOpen.value) {
     quickMenuOpen.value = false
@@ -672,14 +718,7 @@ async function toggleQuickMenu() {
   quickLoading.value = true
   quickError.value = ''
   quickMenuOpen.value = true
-  positionQuickMenu()
-  await nextTick()
-  positionQuickMenu()
   await loadQuickCommands(true)
-  await nextTick()
-  quickMenuRef.value
-    ?.querySelector<HTMLElement>('.quick-menu-item, .empty-state .btn, .quick-menu-foot button')
-    ?.focus()
 }
 
 function openQuickManager(startNew = false) {
@@ -688,141 +727,31 @@ function openQuickManager(startNew = false) {
   quickOpen.value = true
 }
 
-function closeQuickMenuOnPointer(event: PointerEvent) {
-  if (!quickMenuOpen.value) return
-  const target = event.target as Node | null
-  if (target && (quickButtonRef.value?.contains(target) || quickMenuRef.value?.contains(target))) return
-  quickMenuOpen.value = false
-}
-
-function closeQuickMenuOnKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') quickMenuOpen.value = false
-}
-
-function positionTabContextMenu() {
-  const menu = tabContextMenu.value
-  if (!menu) return
-  const margin = 8
-  const width = 220
-  const height = Math.min(tabContextMenuRef.value?.offsetHeight ?? 360, window.innerHeight - margin * 2)
-  const left = Math.max(margin, Math.min(menu.x, window.innerWidth - width - margin))
-  const top = Math.max(margin, Math.min(menu.y, window.innerHeight - height - margin))
-  tabContextMenuStyle.value = {
-    left: `${Math.round(left)}px`,
-    top: `${Math.round(top)}px`,
-    width: `${width}px`,
-    maxHeight: `${Math.max(180, window.innerHeight - margin * 2)}px`,
-  }
-}
-
-async function openTabContextMenu(event: MouseEvent, tab: Tab) {
+function openTabContextMenu(event: MouseEvent, tab: Tab) {
   event.preventDefault()
   event.stopPropagation()
   activateTab(tab)
   tabContextMenu.value = { tab, x: event.clientX, y: event.clientY }
-  await nextTick()
-  positionTabContextMenu()
-  tabContextMenuRef.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
 }
 
-async function openPaneContextMenu(event: MouseEvent, tab: Tab, paneId: string) {
+function openPaneContextMenu(event: MouseEvent, tab: Tab, paneId: string) {
   event.preventDefault()
   event.stopPropagation()
   activateTab(tab)
   if (!openingPanes.value[paneId]) focusedPane.value = paneId
   tabContextMenu.value = { tab, paneId, x: event.clientX, y: event.clientY }
-  await nextTick()
-  positionTabContextMenu()
-  tabContextMenuRef.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
 }
 
-async function openTabContextMenuFromKeyboard(event: KeyboardEvent, tab: Tab) {
+function openTabContextMenuFromKeyboard(event: KeyboardEvent, tab: Tab) {
   if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
   event.preventDefault()
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   activateTab(tab)
   tabContextMenu.value = { tab, x: rect.left + 14, y: rect.bottom - 2 }
-  await nextTick()
-  positionTabContextMenu()
-  tabContextMenuRef.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
 }
 
-function closeTabContextMenuOnPointer(event: PointerEvent) {
-  if (!tabContextMenu.value) return
-  const target = event.target as Node | null
-  if (target && tabContextMenuRef.value?.contains(target)) return
-  tabContextMenu.value = null
-}
-
-function closeTabContextMenuOnKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') tabContextMenu.value = null
-}
-
-function navigateTabContextMenu(event: KeyboardEvent) {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-  const buttons = Array.from(
-    tabContextMenuRef.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [],
-  )
-  if (buttons.length === 0) return
-  event.preventDefault()
-  const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
-  let next = current
-  if (event.key === 'Home') next = 0
-  else if (event.key === 'End') next = buttons.length - 1
-  else if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % buttons.length
-  else next = current <= 0 ? buttons.length - 1 : current - 1
-  buttons[next]?.focus()
-}
-
-function positionSessionMenu() {
-  const anchor = sessionMoreButtonRef.value
-  if (!anchor) return
-  const rect = anchor.getBoundingClientRect()
-  const margin = 8
-  const width = 210
-  const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))
-  const availableBelow = window.innerHeight - rect.bottom - margin
-  sessionMenuStyle.value = {
-    left: `${Math.round(left)}px`,
-    top: `${Math.round(rect.bottom + 5)}px`,
-    width: `${width}px`,
-    maxHeight: `${Math.max(180, availableBelow)}px`,
-  }
-}
-
-async function toggleSessionMenu() {
+function toggleSessionMenu() {
   sessionMenuOpen.value = !sessionMenuOpen.value
-  if (!sessionMenuOpen.value) return
-  await nextTick()
-  positionSessionMenu()
-  sessionMenuRef.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
-}
-
-function closeSessionMenuOnPointer(event: PointerEvent) {
-  if (!sessionMenuOpen.value) return
-  const target = event.target as Node | null
-  if (target && (sessionMoreButtonRef.value?.contains(target) || sessionMenuRef.value?.contains(target))) return
-  sessionMenuOpen.value = false
-}
-
-function closeSessionMenuOnKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') sessionMenuOpen.value = false
-}
-
-function navigateSessionMenu(event: KeyboardEvent) {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-  const buttons = Array.from(
-    sessionMenuRef.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [],
-  )
-  if (buttons.length === 0) return
-  event.preventDefault()
-  const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
-  let next = current
-  if (event.key === 'Home') next = 0
-  else if (event.key === 'End') next = buttons.length - 1
-  else if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % buttons.length
-  else next = current <= 0 ? buttons.length - 1 : current - 1
-  buttons[next]?.focus()
 }
 
 function runSessionMenuAction(action: 'batch' | 'root' | 'tunnel' | 'copy' | 'paste' | 'clear') {
@@ -835,21 +764,24 @@ function runSessionMenuAction(action: 'batch' | 'root' | 'tunnel' | 'copy' | 'pa
   else doClear()
 }
 
-function navigateQuickMenu(event: KeyboardEvent) {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-  const buttons = Array.from(
-    quickMenuRef.value?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [],
-  )
-  if (buttons.length === 0) return
-  event.preventDefault()
-  const current = buttons.indexOf(document.activeElement as HTMLElement)
-  let next = current
-  if (event.key === 'Home') next = 0
-  else if (event.key === 'End') next = buttons.length - 1
-  else if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % buttons.length
-  else next = current <= 0 ? buttons.length - 1 : current - 1
-  buttons[next]?.focus()
-}
+const tabContextDescriptor = computed<TabContextDescriptor | null>(() => {
+  const menu = tabContextMenu.value
+  if (!menu) return null
+  return {
+    title: menu.tab.title,
+    host: menu.tab.host,
+    paneId: menu.paneId,
+    paneCount: menu.tab.panes.length,
+    connecting: Boolean(menu.tab.connecting),
+    live: tabHasLivePane(menu.tab),
+    external: Boolean(menu.tab.external),
+    canReconnect: contextCanReconnect(menu),
+    canDisconnect: contextHasLivePane(menu),
+    canSplit: tabCanSplit(menu.tab),
+    x: menu.x,
+    y: menu.y,
+  }
+})
 
 let latestThemeToken = 0
 
@@ -866,7 +798,13 @@ async function loadSettings() {
       }
     }
     if (settingsLoaded.value && nextResolved !== resolvedTheme.value) {
-      runThemeTransition(resolvePointerOrigin(), applyLoaded)
+      runThemeTransition(
+        {
+          origin: resolveViewportCenterOrigin(),
+          targetTheme: nextResolved,
+        },
+        applyLoaded,
+      )
     } else {
       applyLoaded()
     }
@@ -875,31 +813,48 @@ async function loadSettings() {
   }
 }
 
-async function toggleTheme(event?: MouseEvent) {
+let themePersistTimer: number | null = null
+
+async function toggleTheme(_event?: MouseEvent) {
   if (!settingsLoaded.value || themeSaving.value) return
   const previous = settings.value.theme
   const nextTheme: ThemeMode = resolvedTheme.value === 'dark' ? 'light' : 'dark'
   const token = ++latestThemeToken
-  const fallbackEl = (event?.currentTarget as HTMLElement | null) ?? document.querySelector<HTMLElement>('.theme-toggle')
-  const origin = resolvePointerOrigin(event, fallbackEl)
 
-  runThemeTransition(origin, () => {
-    if (token === latestThemeToken) {
-      settings.value.theme = nextTheme
-    }
-  })
+  runThemeTransition(
+    {
+      origin: resolveViewportCenterOrigin(),
+      targetTheme: nextTheme,
+    },
+    () => {
+      if (token === latestThemeToken) {
+        settings.value.theme = nextTheme
+      }
+    },
+  )
 
   if (!hasWailsRuntime()) return
-  themeSaving.value = true
-  try {
-    await SaveSettings(model.Settings.createFrom({ ...settings.value, theme: nextTheme }))
-  } catch (error) {
-    ++latestThemeToken
-    settings.value.theme = previous
-    toast('error', errorText(error))
-  } finally {
-    themeSaving.value = false
+  if (themePersistTimer !== null) {
+    window.clearTimeout(themePersistTimer)
+    themePersistTimer = null
   }
+  // Defer settings persistence slightly so disk IO / IPC never contends with the opening frames.
+  themePersistTimer = window.setTimeout(async () => {
+    themePersistTimer = null
+    if (token !== latestThemeToken) return
+    themeSaving.value = true
+    try {
+      await SaveSettings(model.Settings.createFrom({ ...settings.value, theme: nextTheme }))
+    } catch (error) {
+      if (token === latestThemeToken) {
+        ++latestThemeToken
+        settings.value.theme = previous
+      }
+      toast('error', errorText(error))
+    } finally {
+      themeSaving.value = false
+    }
+  }, 360)
 }
 
 /** Drag the splitter to resize the SFTP panel; the width is remembered. */
@@ -936,6 +891,7 @@ async function toggleRootSftp() {
   rootBusy.value = true
   try {
     const message = await SftpAsRoot(pane)
+    sudoSessions.value = { ...sudoSessions.value, [pane]: true }
     rootKey.value++
     toast('info', message)
   } catch (e) {
@@ -1458,6 +1414,11 @@ function changeTerminalFont(next: number) {
 function handleAppShortcut(action: string) {
   if (pureTerm.value) return
   if (action === 'new-tab') void openNewTab()
+  else if (action === 'focus-search') {
+    if (!document.querySelector('.modal-backdrop, .deploy-backdrop, [aria-modal="true"]')) {
+      focusConnectionSearch()
+    }
+  }
   else if (action === 'close-current') closeCurrent()
   else if (action === 'search') {
     // When the SFTP online editor is open, route Cmd/Ctrl+F to its file search
@@ -1486,11 +1447,13 @@ async function toggleRecording() {
       const path = await StopRecording(pane)
       tab.recording = false
       tab.recPath = ''
+      tab.recStartedAt = undefined
       toast('info', path ? `已保存日志：${path}` : '已停止记录')
     } else {
       const path = await StartRecording(pane)
       tab.recording = true
       tab.recPath = path
+      tab.recStartedAt = Date.now()
       toast('info', `开始记录终端输出：${path}`)
     }
   } catch (e) {
@@ -1506,8 +1469,8 @@ function toggleBroadcastTarget(sessionId: string) {
   }
 }
 
-async function sendBatchCommand() {
-  const command = batchCmd.value.trim()
+async function sendBatchCommand(rawCommand: string) {
+  const command = rawCommand.trim()
   if (!command) return
   if (broadcastTargets.value.length === 0) {
     toast('error', '请先在「广播」里选择目标会话')
@@ -1516,7 +1479,6 @@ async function sendBatchCommand() {
   try {
     await BroadcastWrite(broadcastTargets.value, b64Encode(command + '\n'))
     toast('info', `已向 ${broadcastTargets.value.length} 个会话发送命令`)
-    batchCmd.value = ''
     batchCmdOpen.value = false
   } catch (e) {
     toast('error', errorText(e))
@@ -1649,6 +1611,12 @@ async function handleFileDrop(x: number, y: number, paths: string[]) {
   const tab = activeTab.value
   void ClientLog('info', `drop: ${dropped.length} path(s) at ${Math.round(x)},${Math.round(y)}`)
 
+  const transferModalEl = document.querySelector('.transfer-center-glass') as HTMLElement | null
+  if (transferModalEl && pointInside(transferModalEl.getBoundingClientRect(), x, y) && sftpRef.value?.uploadPaths) {
+    await sftpRef.value.uploadPaths(dropped)
+    return
+  }
+
   const panelEl = document.querySelector('.sftp') as HTMLElement | null
   if (panelEl && tab?.sftpOpen && pointInside(panelEl.getBoundingClientRect(), x, y) && sftpRef.value?.uploadPaths) {
     await sftpRef.value.uploadPaths(dropped)
@@ -1679,13 +1647,14 @@ function startCreate() {
 }
 
 function focusConnectionSearch() {
+  if (sidebarCollapsed.value) sidebarCollapsed.value = false
   search.value = ''
   window.requestAnimationFrame(() => connectionSearchInput.value?.focus())
 }
 
 function handleConnectionSearchShortcut(event: KeyboardEvent) {
   if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return
-  if (pureTerm.value || !connectionSearchInput.value?.getClientRects().length) return
+  if (pureTerm.value) return
   if (document.querySelector('.modal-backdrop, .deploy-backdrop, [aria-modal="true"]')) return
   event.preventDefault()
   event.stopPropagation()
@@ -1865,7 +1834,12 @@ function toggleRecordingEvent(event: RecordingEvent) {
   for (const tab of tabs.value) {
     if (tab.panes.includes(event.sessionID)) {
       tab.recording = event.active
-      if (event.active) tab.recPath = event.path
+      if (event.active) {
+        tab.recPath = event.path
+        if (!tab.recStartedAt) tab.recStartedAt = Date.now()
+      } else {
+        tab.recStartedAt = undefined
+      }
     }
   }
   if (event.message && !event.active) toast('info', event.message)
@@ -1875,15 +1849,19 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleConnectionSearchShortcut, true)
   for (const id of reconnectJobs.keys()) cancelAutomaticReconnect(id)
   systemThemeQuery.removeEventListener('change', handleSystemThemeChange)
-  document.removeEventListener('pointerdown', closeQuickMenuOnPointer, true)
-  document.removeEventListener('keydown', closeQuickMenuOnKey)
-  document.removeEventListener('pointerdown', closeTabContextMenuOnPointer, true)
-  document.removeEventListener('keydown', closeTabContextMenuOnKey)
-  document.removeEventListener('pointerdown', closeSessionMenuOnPointer, true)
-  document.removeEventListener('keydown', closeSessionMenuOnKey)
-  window.removeEventListener('resize', positionQuickMenu)
-  window.removeEventListener('resize', positionTabContextMenu)
-  window.removeEventListener('resize', positionSessionMenu)
+  window.removeEventListener('resize', syncResponsiveSidebar)
+  if (recordClockTimer !== null) {
+    window.clearInterval(recordClockTimer)
+    recordClockTimer = null
+  }
+  if (nativeThemeSyncTimer !== null) {
+    window.clearTimeout(nativeThemeSyncTimer)
+    nativeThemeSyncTimer = null
+  }
+  if (themePersistTimer !== null) {
+    window.clearTimeout(themePersistTimer)
+    themePersistTimer = null
+  }
   stopPointerEffects?.()
   stopPointerEffects = null
   if (hasWailsRuntime()) OnFileDropOff()
@@ -1892,17 +1870,10 @@ onBeforeUnmount(() => {
 })
 
 onMounted(async () => {
+  warmupPondRipple()
   systemThemeQuery.addEventListener('change', handleSystemThemeChange)
   window.addEventListener('keydown', handleConnectionSearchShortcut, true)
-  document.addEventListener('pointerdown', closeQuickMenuOnPointer, true)
-  document.addEventListener('keydown', closeQuickMenuOnKey)
-  document.addEventListener('pointerdown', closeTabContextMenuOnPointer, true)
-  document.addEventListener('keydown', closeTabContextMenuOnKey)
-  document.addEventListener('pointerdown', closeSessionMenuOnPointer, true)
-  document.addEventListener('keydown', closeSessionMenuOnKey)
-  window.addEventListener('resize', positionQuickMenu)
-  window.addEventListener('resize', positionTabContextMenu)
-  window.addEventListener('resize', positionSessionMenu)
+  window.addEventListener('resize', syncResponsiveSidebar)
   stopPointerEffects = setupPointerEffects(appShellRef.value)
   if (!hasWailsRuntime()) {
     runtimeUnavailable.value = true
@@ -1960,6 +1931,7 @@ onMounted(async () => {
       toast('error', `${title} SFTP 提权失败：${event.error}`)
       return
     }
+    sudoSessions.value = { ...sudoSessions.value, [event.sessionID]: true }
     rootKey.value++
     toast('info', `${title} 已以 root 权限管理文件`)
   }))
@@ -2002,13 +1974,6 @@ function handleSystemThemeChange(event: MediaQueryListEvent) {
   systemDark.value = event.matches
 }
 
-/**
- * Optional headless verification (HEXSHELL_SELFTEST=<asset id>): connect, report
- * the geometry the terminal measured, then push one command through the real
- * input path and check that output came back. Without this, "does the terminal
- * actually render and accept input" can only be answered by a human looking at
- * the window.
- */
 async function runSelfTest() {
   let request: model.SelfTest
   try {
@@ -2017,216 +1982,22 @@ async function runSelfTest() {
     return
   }
   if (!request?.enabled) return
-
-  const asset = assets.value.find((a) => a.id === request.assetID)
-  if (!asset) {
-    void ClientLog('error', `selftest: asset ${request.assetID} not found`)
-    return
-  }
-  void ClientLog('info', `selftest: connecting to ${asset.name} (${asset.user}@${asset.host}:${asset.port})`)
-  const openError = await openAsset(asset)
-  if (openError) {
-    void ClientLog('error', `selftest: connection failed: ${openError}`)
-    return
-  }
-
-  const sessionId = focusedPane.value
-  for (let i = 0; i < 50 && !paneApi(sessionId); i++) {
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  const api = paneApi(sessionId)
-  if (!api) {
-    void ClientLog('error', 'selftest: the terminal pane never mounted')
-    return
-  }
-
-  const layout = api.getLayout()
-  const geometryOK = layout.width > 200 && layout.height > 120 && layout.rows >= 5 && layout.cols >= 20
-  void ClientLog(
-    geometryOK ? 'info' : 'error',
-    `selftest: terminal geometry ${layout.width}x${layout.height} cols=${layout.cols} rows=${layout.rows}`,
-  )
-
-  await new Promise((resolve) => setTimeout(resolve, 1200))
-  const banner = api.getBufferText(200)
-  void ClientLog('info', `selftest: received ${banner.length} chars before input`)
-
-  api.simulateInput(request.command + '\r')
-  void ClientLog('info', `selftest: sent ${JSON.stringify(request.command)}`)
-
-  await new Promise((resolve) => setTimeout(resolve, 1500))
-  const after = api.getBufferText(200)
-  const echoed = after.includes(request.command) || after.includes(`echo:${request.command}`)
-  void ClientLog(
-    echoed ? 'info' : 'error',
-    `selftest: input round-trip ${echoed ? 'OK' : 'FAILED'} (${after.length} chars buffered)`,
-  )
-  await verifySftp()
-  void ClientLog('info', 'selftest: done')
-}
-
-/**
- * Self-test step: a connection with 启用SFTP must show the file list by itself,
- * list the remote directory, and really upload a file through the very code path
- * the drag-and-drop handler uses.
- */
-async function verifySftp() {
-  const tab = activeTab.value
-  if (!tab?.sftpOpen) {
-    void ClientLog('error', 'selftest: the SFTP panel did not open automatically')
-    return
-  }
-  void ClientLog('info', 'selftest: SFTP panel opened automatically')
-
-  await new Promise((resolve) => setTimeout(resolve, 1500))
-  const panel = sftpRef.value
-  if (!panel) {
-    void ClientLog('error', 'selftest: the SFTP panel component is not mounted')
-    return
-  }
-  const dir = panel.currentPath?.() ?? ''
-  try {
-    const entries = await SftpList(focusedPane.value, dir)
-    void ClientLog(entries.length ? 'info' : 'error', `selftest: SFTP listed ${entries.length} entries in ${dir}`)
-  } catch (e) {
-    void ClientLog('error', `selftest: SFTP listing failed: ${errorText(e)}`)
-    return
-  }
-
-  // /etc/hosts exists on any machine running the app, which makes it a
-  // predictable upload source for this check.
-  const uploaded = await panel.uploadPaths(['/etc/hosts'])
-  void ClientLog(uploaded > 0 ? 'info' : 'error', `selftest: uploaded ${uploaded} file(s)`)
-
-  await new Promise((resolve) => setTimeout(resolve, 800))
-  try {
-    const after = await SftpList(focusedPane.value, dir)
-    const found = after.some((entry: any) => entry.name === 'hosts')
-    void ClientLog(found ? 'info' : 'error', `selftest: uploaded file is visible remotely: ${found}`)
-  } catch (e) {
-    void ClientLog('error', `selftest: verifying the upload failed: ${errorText(e)}`)
-  }
-
-  await verifyPasteUpload(dir)
-  await verifyDropRouting(dir)
-  await verifySudoAndResize(dir)
-}
-
-/**
- * 粘贴上传：合成一个带 text/uri-list 的粘贴事件，走用户 ⌘V 完全相同的事件
- * 链路。合成事件 isTrusted=false，处理器不会去读系统剪贴板，因此自检既
- * 确定、也不会把用户剪贴板里的东西传出去。
- */
-async function verifyPasteUpload(panelDir: string) {
-  const pane = focusedPane.value
-  const panelEl = document.querySelector('.sftp') as HTMLElement | null
-  if (!pane || !panelEl) {
-    void ClientLog('error', 'selftest: paste upload could not be checked (no panel element)')
-    return
-  }
-  try {
-    const data = new DataTransfer()
-    data.setData('text/uri-list', 'file:///etc/services')
-    panelEl.dispatchEvent(
-      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
-    )
-    await new Promise((resolve) => setTimeout(resolve, 900))
-    const entries = await SftpList(pane, panelDir)
-    const found = entries.some((entry: any) => entry.name === 'services')
-    void ClientLog(found ? 'info' : 'error', `selftest: paste upload landed in the panel directory: ${found}`)
-  } catch (e) {
-    void ClientLog('error', `selftest: paste upload failed: ${errorText(e)}`)
-  }
-}
-
-/**
- * Self-test steps for the two capabilities that only exist in the session view:
- * SFTP-SUDO elevation and the draggable panel width.
- */
-async function verifySudoAndResize(dir: string) {
-  const pane = focusedPane.value
-  if (!pane) return
-
-  // SFTP-SUDO: the elevated channel has to work, not merely report success.
-  try {
-    const message = await SftpAsRoot(pane)
-    const entries = await SftpList(pane, dir)
-    const active = await SudoActive(pane)
-    const ok = active && entries.length > 0
-    void ClientLog(ok ? 'info' : 'error', `selftest: SFTP-SUDO ${ok ? 'OK' : 'FAILED'} (${message}, ${entries.length} entries)`)
-  } catch (e) {
-    void ClientLog('error', `selftest: SFTP-SUDO failed: ${errorText(e)}`)
-  }
-
-  // Panel resize: drive the same mouse sequence the splitter listens for.
-  const splitter = document.querySelector('.panel-splitter') as HTMLElement | null
-  const panelEl = document.querySelector('.right-panel') as HTMLElement | null
-  if (!splitter || !panelEl) {
-    void ClientLog('error', 'selftest: panel splitter not found')
-    return
-  }
-  const before = Math.round(panelEl.getBoundingClientRect().width)
-  const startX = Math.round(splitter.getBoundingClientRect().left)
-  splitter.dispatchEvent(new MouseEvent('mousedown', { clientX: startX, bubbles: true }))
-  window.dispatchEvent(new MouseEvent('mousemove', { clientX: startX - 80, bubbles: true }))
-  window.dispatchEvent(new MouseEvent('mouseup', { clientX: startX - 80, bubbles: true }))
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  const after = Math.round(panelEl.getBoundingClientRect().width)
-  void ClientLog(after > before ? 'info' : 'error', `selftest: panel width ${before} -> ${after}`)
-
-  try {
-    const saved = await Settings()
-    const persisted = saved.sftpPanelWidth === after
-    void ClientLog(persisted ? 'info' : 'error', `selftest: panel width persisted: ${persisted} (${saved.sftpPanelWidth})`)
-  } catch (e) {
-    void ClientLog('error', `selftest: reading settings back failed: ${errorText(e)}`)
-  }
-}
-
-/**
- * The file drop itself is handled natively by Wails (no DOM event reaches the
- * page), but the routing decision is ours: a drop inside the SFTP panel must go
- * to the directory the panel shows, a drop anywhere else to the shell's
- * directory. Both are exercised here with synthetic coordinates.
- */
-async function verifyDropRouting(panelDir: string) {
-  const pane = focusedPane.value
-  if (!pane) return
-  const panelEl = document.querySelector('.sftp') as HTMLElement | null
-  if (!panelEl) {
-    void ClientLog('error', 'selftest: drop routing could not be checked (no panel element)')
-    return
-  }
-  const rect = panelEl.getBoundingClientRect()
-
-  try {
-    await handleFileDrop(rect.left + 20, rect.top + 20, ['/etc/passwd'])
-    await new Promise((resolve) => setTimeout(resolve, 900))
-    const entries = await SftpList(pane, panelDir)
-    const inside = entries.some((entry: any) => entry.name === 'passwd')
-    void ClientLog(inside ? 'info' : 'error', `selftest: drop inside the panel routed to its directory: ${inside}`)
-  } catch (e) {
-    void ClientLog('error', `selftest: panel drop routing failed: ${errorText(e)}`)
-  }
-
-  try {
-    // A point in the terminal area (the panel is on the right hand side).
-    await handleFileDrop(320, 420, ['/etc/shells'])
-    await new Promise((resolve) => setTimeout(resolve, 900))
-    const entries = await SftpList(pane, uploadDir())
-    const outside = entries.some((entry: any) => entry.name === 'shells')
-    void ClientLog(
-      outside ? 'info' : 'error',
-      `selftest: drop outside the panel routed to the terminal directory: ${outside}`,
-    )
-  } catch (e) {
-    void ClientLog('error', `selftest: terminal drop routing failed: ${errorText(e)}`)
-  }
+  const { executeSelfTest } = await import('./lib/selfTest')
+  await executeSelfTest(request, {
+    assets: () => assets.value,
+    openAsset: (asset) => openAsset(asset),
+    focusedPane: () => focusedPane.value,
+    paneApi,
+    activeTab: () => activeTab.value,
+    sftpPanel: () => sftpRef.value,
+    uploadDir,
+    handleFileDrop,
+  })
 }
 </script>
 
 <template>
-  <div ref="appShellRef" class="app" :class="{ 'has-sessions': tabs.length > 0, 'sidebar-collapsed': sidebarCollapsed }">
+  <div ref="appShellRef" class="app" :class="{ 'has-sessions': tabs.length > 0, 'sidebar-collapsed': sidebarCollapsed, 'env-prod-active': activeEnvironment === 'prod', 'env-test-active': activeEnvironment === 'test' }">
     <div class="app-ambient-mesh" aria-hidden="true"></div>
     <LensIntro :version="info?.version" :logo-src="hexShellLogo" />
 
@@ -2242,7 +2013,7 @@ async function verifyDropRouting(panelDir: string) {
           class="sidebar-collapse-btn"
           :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
           :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
-          @click="sidebarCollapsed = !sidebarCollapsed"
+          @click="toggleSidebar"
         >
           <PanelLeftOpen v-if="sidebarCollapsed" :size="15" />
           <PanelLeftClose v-else :size="15" />
@@ -2253,17 +2024,21 @@ async function verifyDropRouting(panelDir: string) {
           v-for="tab in tabs"
           :key="tab.id"
           class="tab"
-          :class="{ active: tab.id === activeTabId }"
+          :class="[
+            { active: tab.id === activeTabId },
+            tabEnvironment(tab) ? `env-${tabEnvironment(tab)}` : '',
+          ]"
           role="tab"
           :aria-selected="tab.id === activeTabId"
           :tabindex="tab.id === activeTabId ? 0 : -1"
           aria-haspopup="menu"
-          :title="`${tab.title} · 右键管理会话`"
+          :title="`${tab.title}${envBadgeShort(tabEnvironment(tab)) ? ` · ${envLabel(tabEnvironment(tab))}` : ''} · 右键管理会话`"
           @click="activateTab(tab)"
           @contextmenu.prevent.stop="openTabContextMenu($event, tab)"
           @keydown="openTabContextMenuFromKeyboard($event, tab)"
         >
           <span class="tab-state" :class="{ connecting: tab.connecting, closed: !tab.connecting && !tabHasLivePane(tab) }"></span>
+          <span v-if="envBadgeShort(tabEnvironment(tab))" class="tab-env-badge" :class="`env-${tabEnvironment(tab)}`">{{ envBadgeShort(tabEnvironment(tab)) }}</span>
           <span class="tab-title">{{ tab.title }}</span>
           <button class="tab-close" title="关闭" aria-label="关闭会话" @click.stop="requestCloseTab(tab)"><X :size="12" /></button>
         </div>
@@ -2278,18 +2053,39 @@ async function verifyDropRouting(panelDir: string) {
       <div v-if="activeTab && !activeTab.connecting && !activeTab.connectError" class="session-tools">
         <button
           class="window-tool session-tool"
-          :class="{ on: broadcastOpen || broadcastTargets.length > 1 }"
-          title="输入广播"
+          :class="{
+            on: broadcastOpen || broadcastTargets.length > 1,
+            'is-pill is-warning': broadcastTargets.length > 1,
+          }"
+          :title="broadcastTargets.length > 1 ? `输入广播已开启（${broadcastTargets.length} 个会话）` : '输入广播'"
           aria-label="输入广播"
           @click="broadcastOpen = !broadcastOpen"
-        ><RadioTower :size="15" /></button>
+        >
+          <RadioTower :size="15" />
+          <span v-if="broadcastTargets.length > 1" class="tool-pill-label">广播 {{ broadcastTargets.length }}</span>
+        </button>
+        <button
+          v-if="isRootSftpActive && !pureTerm"
+          class="window-tool session-tool is-pill is-danger"
+          title="当前会话的 SFTP 已提权至 Root 模式"
+          aria-label="Root 文件权限已开启"
+          @click="activeTab.sftpOpen = true"
+        >
+          <ShieldAlert :size="14" />
+          <span class="tool-pill-label">Root</span>
+        </button>
         <button
           v-if="!pureTerm"
-          class="window-tool session-tool"
-          title="上传文件到终端当前目录"
-          aria-label="上传文件"
-          @click="uploadToCwd"
-        ><FileUp :size="15" /></button>
+          class="window-tool session-tool transfer-toolbar-btn"
+          :class="{ on: transferState.open, 'has-running': transferState.running > 0 }"
+          :title="transferState.running > 0 ? `文件传输（${transferState.running} 项进行中）` : transferState.total > 0 ? `文件传输（共 ${transferState.total} 条记录）` : '上传与传输任务'"
+          aria-label="上传与传输任务"
+          @click="toggleTransferDialog"
+        >
+          <FileUp :size="15" />
+          <span v-if="transferState.running > 0" class="transfer-toolbar-badge">{{ transferState.running }}</span>
+          <span v-else-if="transferState.total > 0" class="transfer-toolbar-dot" aria-hidden="true"></span>
+        </button>
         <button
           v-if="!pureTerm"
           class="window-tool session-tool"
@@ -2311,11 +2107,15 @@ async function verifyDropRouting(panelDir: string) {
         <button class="window-tool session-tool" title="命令历史" aria-label="命令历史" @click="historyOpen = true"><History :size="15" /></button>
         <button
           class="window-tool session-tool record-action"
-          :class="{ on: activeTab.recording }"
-          :title="activeTab.recording ? '结束记录' : '记录终端日志'"
+          :class="{ on: activeTab.recording, 'is-pill is-danger': activeTab.recording }"
+          :title="activeTab.recording ? '结束记录终端日志' : '记录终端日志'"
           :aria-label="activeTab.recording ? '结束记录' : '记录终端日志'"
           @click="toggleRecording"
-        ><span class="record-dot"></span></button>
+        >
+          <span v-if="activeTab.recording" class="record-pulse" aria-hidden="true"></span>
+          <CircleDot v-else :size="15" />
+          <span v-if="activeTab.recording" class="tool-pill-label">录制 {{ recordingElapsed(activeTab) }}</span>
+        </button>
         <button
           ref="sessionMoreButtonRef"
           class="window-tool session-tool"
@@ -2379,19 +2179,19 @@ async function verifyDropRouting(panelDir: string) {
 
       <div class="list">
         <section class="sidebar-section quick-section">
-          <button class="connections-heading" type="button" @click="toggleAllAssetGroups">
-            <ChevronRight v-if="connectionsCollapsed" :size="13" />
+          <button class="connections-heading" type="button" @click="quickCollapsed = !quickCollapsed">
+            <ChevronRight v-if="quickCollapsed" :size="13" />
             <ChevronDown v-else :size="13" />
             <Star class="section-icon quick-icon" :size="16" />
             <span>快速连接</span>
             <span class="group-count">{{ quickAssets.length }}</span>
           </button>
-          <div v-if="!connectionsCollapsed" class="group-assets quick-assets">
+          <div v-if="!quickCollapsed" class="group-assets quick-assets">
             <div
               v-for="asset in quickAssets"
               :key="`quick-${asset.id}`"
               class="asset compact-asset glass-specular"
-              :class="{ selected: !batchMode && asset.id === selectedAsset, opening: !batchMode && asset.id === openingAssetId }"
+              :class="{ selected: !batchMode && asset.id === selectedAsset, opening: !batchMode && asset.id === openingAssetId, 'env-prod': asset.environment === 'prod' }"
               :aria-busy="asset.id === openingAssetId"
               :role="batchMode ? undefined : 'button'"
               :tabindex="batchMode ? -1 : 0"
@@ -2435,6 +2235,7 @@ async function verifyDropRouting(panelDir: string) {
                   selected: !batchMode && asset.id === selectedAsset,
                   'batch-selected': batchMode && batchIds.includes(asset.id),
                   opening: !batchMode && asset.id === openingAssetId,
+                  'env-prod': asset.environment === 'prod',
                 }"
                 :aria-busy="asset.id === openingAssetId"
                 :role="batchMode ? undefined : 'button'"
@@ -2515,7 +2316,7 @@ async function verifyDropRouting(panelDir: string) {
       </div>
 
       <div class="body">
-        <div class="panes">
+        <div class="panes" :class="activeEnvironment ? `env-${activeEnvironment}` : ''">
           <div
             v-for="tab in tabs"
             :key="tab.id"
@@ -2525,7 +2326,7 @@ async function verifyDropRouting(panelDir: string) {
             <div
               v-for="pane in tab.panes"
               :key="pane"
-              class="pane glass-specular"
+              class="pane"
               :class="{ focused: pane === focusedPane }"
               @mousedown="focusPane(pane)"
             >
@@ -2570,6 +2371,8 @@ async function verifyDropRouting(panelDir: string) {
                 :copy-on-select="settings.copyOnSelect"
                 :theme="resolvedTheme"
                 :pure-term="pureTerm"
+                :environment="tabEnvironment(tab)"
+                :host-label="tab.title"
                 @command="(cmd: string) => RecordHistory(tab.assetId, cmd).catch(() => {})"
                 @notice="(msg: string) => toast('error', msg)"
                 @feedback="(msg: string) => toast('info', msg)"
@@ -2651,6 +2454,7 @@ async function verifyDropRouting(panelDir: string) {
               @error="(msg: string) => toast('error', msg)"
               @notice="(msg: string) => toast('info', msg)"
               @deploy-jar="openJarDeploy"
+              @transfer-state="(state) => (transferState = state)"
             />
           </div>
         </Transition>
@@ -2683,152 +2487,29 @@ async function verifyDropRouting(panelDir: string) {
     />
     <ImportDialog v-if="importOpen" @close="importOpen = false" @done="refresh" />
     <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" @saved="loadSettings" />
-    <Teleport to="body">
-      <Transition name="glass-popover">
-      <section
-        v-if="sessionMenuOpen"
-        ref="sessionMenuRef"
-        class="session-actions-menu"
-        :style="sessionMenuStyle"
-        role="menu"
-        aria-label="更多会话操作"
-        @keydown="navigateSessionMenu"
-      >
-        <button role="menuitem" @click="runSessionMenuAction('batch')">
-          <Keyboard :size="14" /><span>批量执行</span>
-        </button>
-        <button v-if="!pureTerm" role="menuitem" :disabled="rootBusy" @click="runSessionMenuAction('root')">
-          <KeyRound :size="14" /><span>{{ rootBusy ? '正在提权…' : 'Root 文件权限' }}</span>
-        </button>
-        <button v-if="!pureTerm" role="menuitem" @click="runSessionMenuAction('tunnel')">
-          <Waypoints :size="14" /><span>端口转发</span>
-        </button>
-        <div class="session-menu-separator"></div>
-        <button role="menuitem" @click="runSessionMenuAction('copy')">
-          <Clipboard :size="14" /><span>复制选中内容</span>
-        </button>
-        <button role="menuitem" @click="runSessionMenuAction('paste')">
-          <ClipboardPaste :size="14" /><span>粘贴</span>
-        </button>
-        <button role="menuitem" @click="runSessionMenuAction('clear')">
-          <Eraser :size="14" /><span>清屏</span>
-        </button>
-      </section>
-      </Transition>
-    </Teleport>
-    <Teleport to="body">
-      <Transition name="glass-popover">
-      <section
-        v-if="tabContextMenu"
-        ref="tabContextMenuRef"
-        class="tab-context-menu"
-        :style="tabContextMenuStyle"
-        role="menu"
-        :aria-label="`${tabContextMenu.tab.title} 会话操作`"
-        @contextmenu.prevent
-        @keydown="navigateTabContextMenu"
-      >
-        <header class="tab-context-head">
-          <span class="tab-state" :class="{ connecting: tabContextMenu.tab.connecting, closed: !tabContextMenu.tab.connecting && !tabHasLivePane(tabContextMenu.tab) }"></span>
-          <span>
-            <strong>{{ tabContextMenu.tab.title }}</strong>
-            <small>{{ tabContextMenu.tab.host }}</small>
-          </span>
-        </header>
-        <div class="tab-context-actions">
-          <button role="menuitem" @click="runTabContextAction('copy-name')">
-            <Copy :size="14" /><span>复制名称</span>
-          </button>
-          <button role="menuitem" @click="runTabContextAction('copy-host')">
-            <Clipboard :size="14" /><span>复制 Host</span>
-          </button>
-          <button role="menuitem" :disabled="tabContextMenu.tab.external" @click="runTabContextAction('edit')">
-            <Pencil :size="14" /><span>编辑连接</span>
-          </button>
-          <div class="tab-context-separator"></div>
-          <button role="menuitem" :disabled="!contextCanReconnect(tabContextMenu)" @click="runTabContextAction('reconnect')">
-            <RotateCcw :size="14" /><span>{{ tabContextMenu.paneId ? '重新连接当前窗格' : '重新连接整个标签' }}</span>
-          </button>
-          <button role="menuitem" :disabled="!contextHasLivePane(tabContextMenu)" @click="runTabContextAction('disconnect')">
-            <Power :size="14" /><span>{{ tabContextMenu.paneId ? '断开当前窗格' : '断开全部会话' }}</span>
-          </button>
-          <div class="tab-context-separator"></div>
-          <button role="menuitem" :disabled="!tabCanSplit(tabContextMenu.tab)" @click="runTabContextAction('split-h')">
-            <Columns2 :size="14" /><span>水平分屏</span>
-          </button>
-          <button role="menuitem" :disabled="!tabCanSplit(tabContextMenu.tab)" @click="runTabContextAction('split-v')">
-            <Rows2 :size="14" /><span>垂直分屏</span>
-          </button>
-          <div class="tab-context-separator"></div>
-          <button v-if="tabContextMenu.paneId" role="menuitem" :disabled="tabContextMenu.tab.panes.length <= 1" @click="runTabContextAction('close-others')">
-            <X :size="14" /><span>关闭其他窗格</span>
-          </button>
-          <button v-if="tabContextMenu.paneId" class="danger" role="menuitem" @click="runTabContextAction('close-pane')">
-            <X :size="14" /><span>关闭当前窗格</span>
-          </button>
-          <button class="danger" role="menuitem" @click="runTabContextAction('close-tab')">
-            <X :size="14" /><span>关闭标签</span>
-          </button>
-        </div>
-      </section>
-      </Transition>
-    </Teleport>
-    <Teleport to="body">
-      <Transition name="glass-popover">
-      <section
-        v-if="quickMenuOpen"
-        ref="quickMenuRef"
-        class="quick-menu"
-        :style="quickMenuStyle"
-        role="menu"
-        aria-label="快捷命令"
-        @keydown="navigateQuickMenu"
-      >
-        <header class="quick-menu-head">
-          <div>
-            <strong>快捷命令</strong>
-            <span>选择后发送到当前终端</span>
-          </div>
-          <button class="quick-icon-btn" title="新建快捷命令" aria-label="新建快捷命令" @click="openQuickManager(true)">
-            <Plus :size="15" />
-          </button>
-        </header>
-        <div class="quick-menu-list">
-          <div v-if="quickLoading" class="quick-menu-state" role="status">
-            <span class="quick-spinner"></span>正在读取快捷命令…
-          </div>
-          <div v-else-if="quickError" class="quick-menu-state error-state">
-            <span>{{ quickError }}</span>
-            <button @click="loadQuickCommands(true)">重试</button>
-          </div>
-          <div v-else-if="!quickList.length" class="quick-menu-state empty-state">
-            <strong>还没有快捷命令</strong>
-            <span>新建后可在这里一键执行。</span>
-            <button class="btn primary" @click="openQuickManager(true)"><Plus :size="13" />新建快捷命令</button>
-          </div>
-          <button
-            v-for="cmd in quickList"
-            v-else
-            :key="cmd.id"
-            class="quick-menu-item"
-            role="menuitem"
-            @click="runQuickCmd(cmd)"
-          >
-            <span class="quick-command-main">
-              <strong>{{ cmd.name || '未命名命令' }}</strong>
-              <code>{{ cmd.content.split('\n')[0] }}</code>
-            </span>
-            <span v-if="cmd.params?.length" class="quick-menu-tag">{{ cmd.params.length }} 参数</span>
-            <Zap v-else :size="14" class="quick-run-icon" />
-          </button>
-        </div>
-        <footer class="quick-menu-foot">
-          <span>{{ quickList.length }} 条命令</span>
-          <button @click="openQuickManager(false)"><SettingsIcon :size="13" />管理快捷命令</button>
-        </footer>
-      </section>
-      </Transition>
-    </Teleport>
+    <SessionContextMenus
+      v-if="sessionMenuOpen || tabContextDescriptor"
+      :session-menu-open="sessionMenuOpen"
+      :session-anchor="sessionMoreButtonRef"
+      :pure-term="pureTerm"
+      :root-busy="rootBusy"
+      :tab-menu="tabContextDescriptor"
+      @close-session-menu="sessionMenuOpen = false"
+      @session-action="runSessionMenuAction"
+      @close-tab-menu="tabContextMenu = null"
+      @tab-action="runTabContextAction"
+    />
+    <QuickCmdPopover
+      v-if="quickMenuOpen"
+      :anchor="quickButtonRef"
+      :commands="quickList"
+      :loading="quickLoading"
+      :error="quickError"
+      @close="quickMenuOpen = false"
+      @run="runQuickCmd"
+      @manage="openQuickManager"
+      @retry="loadQuickCommands(true)"
+    />
     <QuickCmdDialog
       v-if="quickOpen"
       :start-new="quickStartNew"
@@ -2876,71 +2557,28 @@ async function verifyDropRouting(panelDir: string) {
       @diagnostic="openExternalDiagnostic"
     />
 
-    <div v-if="categoryOpen" class="modal-backdrop">
-      <form class="small-modal category-modal" @submit.prevent="createCategory">
-        <h2>新建分类</h2>
-        <p class="hint">分类会保存在本机，可在新建或编辑连接时选择。</p>
-        <label class="category-field">
-          <span>分类名称</span>
-          <input v-model="categoryName" autofocus maxlength="40" placeholder="例如：客户服务器" />
-        </label>
-        <p v-if="categoryError" class="category-error">{{ categoryError }}</p>
-        <div class="small-foot">
-          <button class="btn ghost" type="button" @click="categoryOpen = false">取消</button>
-          <button class="btn primary" type="submit" :disabled="categorySaving">
-            {{ categorySaving ? '创建中…' : '创建分类' }}
-          </button>
-        </div>
-      </form>
-    </div>
-
-    <div v-if="batchCmdOpen" class="modal-backdrop">
-      <div class="small-modal">
-        <h2>批量执行命令</h2>
-        <p class="hint">
-          将向 {{ broadcastTargets.length }} 个广播目标发送同一条命令。请先从顶部「输入广播」选择目标会话。
-        </p>
-        <textarea v-model="batchCmd" rows="4" placeholder="例如：df -h"></textarea>
-        <div class="small-foot">
-          <button class="btn ghost" @click="batchCmdOpen = false">取消</button>
-          <button class="btn primary" :disabled="!broadcastTargets.length" @click="sendBatchCommand">发送</button>
-        </div>
-      </div>
-    </div>
-
-    <div v-if="batchDeleteOpen" class="modal-backdrop">
-      <div class="small-modal batch-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="batch-delete-title">
-        <h2 id="batch-delete-title">批量删除连接</h2>
-        <p class="hint">
-          确定删除选中的 <strong>{{ batchSelectedAssets.length }}</strong> 个连接吗？连接配置、隧道和已保存的凭据会一并删除，此操作无法撤销。
-        </p>
-        <div class="batch-delete-names">
-          <span v-for="asset in batchSelectedAssets" :key="asset.id">{{ asset.name }}</span>
-        </div>
-        <p v-if="batchDeleteError" class="category-error" role="alert">{{ batchDeleteError }}</p>
-        <div class="small-foot">
-          <button class="btn ghost" type="button" :disabled="batchDeleting" @click="batchDeleteOpen = false">取消</button>
-          <button class="btn danger" type="button" :disabled="batchDeleting" @click="confirmBatchDelete">
-            {{ batchDeleting ? '正在删除…' : '确认删除' }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <div v-if="closeConfirmTab" class="modal-backdrop">
-      <div class="small-modal close-confirm-modal">
-        <h2>关闭会话</h2>
-        <p class="hint">
-          「{{ closeConfirmTab.title }}」仍有活动会话。关闭后会断开远端连接，未保存的终端状态也无法恢复。
-        </p>
-        <div class="small-foot">
-          <button class="btn ghost" @click="closeConfirmTab = null">取消</button>
-          <button class="btn danger" @click="confirmCloseTabAction">
-            关闭会话
-          </button>
-        </div>
-      </div>
-    </div>
+    <WorkspaceActionModals
+      v-if="categoryOpen || batchCmdOpen || batchDeleteOpen || closeConfirmTab"
+      :category-open="categoryOpen"
+      :category-saving="categorySaving"
+      :category-error="categoryError"
+      :batch-cmd-open="batchCmdOpen"
+      :broadcast-count="broadcastTargets.length"
+      :batch-targets-need-guard="batchTargetsNeedGuard"
+      :batch-delete-open="batchDeleteOpen"
+      :batch-delete-assets="batchSelectedAssets"
+      :batch-deleting="batchDeleting"
+      :batch-delete-error="batchDeleteError"
+      :close-confirm-title="closeConfirmTab?.title ?? ''"
+      @close-category="categoryOpen = false; categoryError = ''"
+      @create-category="createCategory"
+      @close-batch-cmd="batchCmdOpen = false"
+      @send-batch-cmd="sendBatchCommand"
+      @close-batch-delete="batchDeleteOpen = false"
+      @confirm-batch-delete="confirmBatchDelete"
+      @cancel-close-tab="closeConfirmTab = null"
+      @confirm-close-tab="confirmCloseTabAction"
+    />
 
     <TransitionGroup name="toast-pop" tag="div" class="toasts">
       <div v-for="t in toasts" :key="t.id" class="toast" :class="t.kind">{{ t.text }}</div>
@@ -3112,14 +2750,42 @@ async function verifyDropRouting(panelDir: string) {
   opacity: 0.42;
   cursor: default;
 }
-.record-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted);
+.session-tool.is-pill {
+  width: auto !important;
+  flex: 0 0 auto !important;
+  padding: 0 9px;
+  gap: 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.record-action.on .record-dot {
+.session-tool.is-pill.is-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+.session-tool.is-pill.is-warning {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+}
+.tool-pill-label {
+  line-height: 1;
+}
+.record-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--danger);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 55%, transparent);
+  animation: recordPulse 1.5s ease-out infinite;
+}
+@keyframes recordPulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 55%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
 }
 .session-tool-separator {
   flex: 0 0 1px;
@@ -3130,291 +2796,6 @@ async function verifyDropRouting(panelDir: string) {
   background: var(--border);
 }
 
-.session-actions-menu {
-  position: fixed;
-  z-index: 90;
-  overflow-y: auto;
-  padding: 5px;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popover);
-}
-.session-actions-menu button {
-  width: 100%;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted-strong);
-  font-size: 11.5px;
-  text-align: left;
-  cursor: pointer;
-}
-.session-actions-menu button:hover:not(:disabled),
-.session-actions-menu button:focus-visible {
-  color: var(--text);
-  background: var(--surface-hover);
-  border-color: var(--border);
-  outline: none;
-}
-.session-actions-menu button:active:not(:disabled) {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-.session-actions-menu button:disabled {
-  opacity: 0.42;
-  cursor: default;
-}
-.session-menu-separator {
-  height: 1px;
-  margin: 4px 7px;
-  background: var(--border);
-}
-
-.tab-context-menu {
-  position: fixed;
-  z-index: 90;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popover);
-}
-.tab-context-head {
-  flex: 0 0 54px;
-  height: 54px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 11px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel-2);
-}
-.tab-context-head > span:last-child {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.tab-context-head strong,
-.tab-context-head small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tab-context-head strong {
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-}
-.tab-context-head small {
-  color: var(--muted);
-  font-size: 10.5px;
-}
-.tab-context-actions {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 5px;
-}
-.tab-context-actions button {
-  width: 100%;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted-strong);
-  font-size: 11.5px;
-  text-align: left;
-  cursor: pointer;
-}
-.tab-context-actions button:hover:not(:disabled),
-.tab-context-actions button:focus-visible {
-  color: var(--text);
-  background: var(--surface-hover);
-  border-color: var(--border);
-  outline: none;
-}
-.tab-context-actions button:active:not(:disabled) {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-.tab-context-actions button:disabled {
-  opacity: 0.42;
-  cursor: default;
-}
-.tab-context-actions button.danger {
-  color: var(--danger);
-}
-.tab-context-actions button.danger:hover,
-.tab-context-actions button.danger:focus-visible {
-  color: var(--danger-text);
-  background: var(--danger-soft);
-  border-color: var(--danger-border);
-}
-.tab-context-separator {
-  height: 1px;
-  margin: 4px 7px;
-  background: var(--border);
-}
-
-.quick-menu {
-  position: fixed;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  z-index: 80;
-  box-shadow: var(--shadow-popover);
-}
-.quick-menu-head,
-.quick-menu-foot {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 44px;
-  padding: 8px 10px;
-}
-.quick-menu-head {
-  border-bottom: 1px solid var(--border);
-}
-.quick-menu-head > div:first-child {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.quick-menu-head strong {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12.5px;
-}
-.quick-menu-head span,
-.quick-menu-foot > span {
-  font-size: 10.5px;
-  color: var(--muted);
-}
-.quick-icon-btn,
-.quick-menu-foot button,
-.quick-menu-state button:not(.btn) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 28px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--muted-strong);
-  cursor: pointer;
-}
-.quick-icon-btn {
-  width: 28px;
-  padding: 0;
-}
-.quick-icon-btn:hover,
-.quick-menu-foot button:hover,
-.quick-menu-state button:not(.btn):hover {
-  color: var(--text);
-  background: var(--surface-hover);
-  border-color: var(--border);
-}
-.quick-menu-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 5px;
-}
-.quick-menu-item {
-  width: 100%;
-  min-height: 52px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 9px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  font-size: 12px;
-  color: var(--text);
-  cursor: pointer;
-  text-align: left;
-}
-.quick-menu-item:hover,
-.quick-menu-item:focus-visible {
-  background: var(--surface-hover);
-  border-color: var(--border);
-}
-.quick-command-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.quick-command-main strong,
-.quick-command-main code {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.quick-command-main strong {
-  font-size: 12px;
-  font-weight: 500;
-}
-.quick-command-main code {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 10.5px;
-}
-.quick-menu-tag {
-  flex: 0 0 auto;
-  font-size: 10px;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 4px;
-  padding: 2px 5px;
-}
-.quick-run-icon {
-  flex: 0 0 auto;
-  color: var(--muted);
-}
-.quick-menu-state {
-  min-height: 112px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 16px;
-  text-align: center;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.quick-menu-state.empty-state,
-.quick-menu-state.error-state {
-  flex-direction: column;
-}
-.quick-menu-state strong {
-  color: var(--text);
-  font-size: 12px;
-}
 .asset.batch-selected {
   background: var(--accent-soft);
   border-color: rgba(47, 143, 255, 0.48);
@@ -3426,27 +2807,6 @@ async function verifyDropRouting(panelDir: string) {
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
-}
-.quick-menu-state .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 4px;
-}
-.quick-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
-}
-.quick-menu-foot {
-  border-top: 1px solid var(--border);
-}
-.quick-menu-foot button {
-  padding: 3px 7px;
-  font-size: 11px;
 }
 
 .broadcast-bar {
@@ -3696,107 +3056,6 @@ async function verifyDropRouting(panelDir: string) {
   background: var(--accent-soft);
 }
 
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: var(--modal-overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 40;
-}
-.small-modal {
-  width: 520px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 16px 18px;
-  box-shadow: var(--shadow-popover);
-}
-.close-confirm-modal {
-  border-color: rgba(224, 108, 117, 0.48);
-}
-.batch-delete-modal {
-  border-color: var(--danger-border);
-}
-.batch-delete-names {
-  max-height: 150px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  overflow: auto;
-  padding: 9px;
-  background: var(--input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-.batch-delete-names span {
-  max-width: 100%;
-  overflow: hidden;
-  padding: 3px 7px;
-  color: var(--muted-strong);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.small-modal h2 {
-  margin: 0 0 6px;
-  font-size: 14px;
-}
-.hint {
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.7;
-  margin: 0 0 10px;
-}
-.small-modal textarea {
-  width: 100%;
-  background: var(--input);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--text);
-  padding: 8px 10px;
-  font-family: Menlo, Monaco, monospace;
-  font-size: 12px;
-  resize: vertical;
-  outline: none;
-}
-.small-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 12px;
-}
-.category-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 14px;
-  color: var(--muted-strong);
-  font-size: 12px;
-}
-.category-field input {
-  width: 100%;
-  background: var(--input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  color: var(--text);
-  padding: 8px 10px;
-  outline: none;
-}
-.category-field input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.category-error {
-  margin: 7px 0 0;
-  color: var(--danger);
-  font-size: 11.5px;
-}
-
 @media (max-width: 980px) {
   .sidebar {
     width: 232px;
@@ -3857,10 +3116,6 @@ async function verifyDropRouting(panelDir: string) {
 
   .panel-splitter {
     display: none;
-  }
-
-  .small-modal {
-    width: calc(100vw - 28px);
   }
 }
 </style>

@@ -200,6 +200,7 @@ export namespace model {
 	    proxySecret: string;
 	    jumpSecret: string;
 	    clearSecret: boolean;
+	    trustFingerprint?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AssetInput(source);
@@ -212,6 +213,7 @@ export namespace model {
 	        this.proxySecret = source["proxySecret"];
 	        this.jumpSecret = source["jumpSecret"];
 	        this.clearSecret = source["clearSecret"];
+	        this.trustFingerprint = source["trustFingerprint"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

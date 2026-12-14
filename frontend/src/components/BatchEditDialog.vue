@@ -1,8 +1,10 @@
 <script lang="ts" setup>
 import { computed, reactive, ref } from 'vue'
+import { SlidersHorizontal, X } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { BatchUpdateAssets } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
+import WorkbenchHeading from './WorkbenchHeading.vue'
 
 const props = defineProps<{ ids: string[] }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'done', changed: number): void }>()
@@ -18,8 +20,11 @@ const AUTH_TYPES: { value: string; label: string }[] = [
 const CHARSETS: { value: string; label: string }[] = [
   { value: '', label: '不修改' },
   { value: 'auto', label: '自动' },
-  { value: 'utf-8', label: 'UTF-8' },
-  { value: 'gbk', label: 'GBK' },
+  { value: 'UTF-8', label: 'UTF-8' },
+  { value: 'GB18030', label: 'GB18030（中文）' },
+  { value: 'GBK', label: 'GBK' },
+  { value: 'BIG5', label: 'BIG5（繁体）' },
+  { value: 'ISO-8859-1', label: 'ISO-8859-1' },
 ]
 
 const ENVIRONMENTS: { value: string; label: string }[] = [
@@ -149,10 +154,17 @@ function close() {
 
 <template>
   <div class="modal-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="批量修改连接">
       <header class="modal-head">
-        <h2>批量修改连接</h2>
-        <button class="mini" title="关闭" @click="close">✕</button>
+        <WorkbenchHeading
+          title="批量修改连接"
+          :subtitle="`已选中 ${count} 个连接，留空项将保持各自原值。`"
+          eyebrow="BATCH UPDATE"
+          :icon="SlidersHorizontal"
+        />
+        <button class="icon-btn" title="关闭" aria-label="关闭" @click="close">
+          <X :size="16" />
+        </button>
       </header>
 
       <div class="modal-body">
@@ -263,14 +275,16 @@ function close() {
 }
 
 .modal {
-  width: 620px;
+  width: 640px;
   max-width: calc(100vw - 48px);
-  height: min(650px, calc(100vh - 48px));
+  height: min(660px, calc(100vh - 48px));
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 20px;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
 }
@@ -280,14 +294,31 @@ function close() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 13px 16px;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--glass-fill);
   border-bottom: 1px solid var(--border);
 }
 
-.modal-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .modal-body {
@@ -296,7 +327,7 @@ function close() {
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 16px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -308,9 +339,9 @@ function close() {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 20px;
   border-top: 1px solid var(--border);
-  background: var(--panel-2);
+  background: var(--surface-subtle);
 }
 
 .grid2 {
@@ -364,6 +395,7 @@ select {
 input:focus,
 select:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 input:disabled {

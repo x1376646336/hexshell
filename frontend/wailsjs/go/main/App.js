@@ -222,6 +222,10 @@ export function SftpReadFile(arg1, arg2, arg3) {
   return window['go']['main']['App']['SftpReadFile'](arg1, arg2, arg3);
 }
 
+export function SftpReadFileBase64(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SftpReadFileBase64'](arg1, arg2, arg3);
+}
+
 export function SftpRename(arg1, arg2, arg3) {
   return window['go']['main']['App']['SftpRename'](arg1, arg2, arg3);
 }

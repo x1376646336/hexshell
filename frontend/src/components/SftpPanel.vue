@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -7,30 +7,16 @@ import {
   ArrowUp,
   ArchiveRestore,
   CircleAlert,
-  CircleCheck,
   ClipboardPaste,
   ChevronDown,
   ChevronUp,
-  Database,
   File,
-  FileArchive,
-  FileAudio,
-  FileChartColumn,
-  FileCode2,
-  FileCog,
   FileImage,
-  FileJson2,
-  FileKey2,
   FilePenLine,
-  FileSpreadsheet,
-  FileTerminal,
   FileText,
-  FileType2,
-  FileVideo,
   ExternalLink,
   Eye,
   EyeOff,
-  Folder,
   FolderOpen,
   FolderPlus,
   FolderUp,
@@ -39,9 +25,7 @@ import {
   LayoutGrid,
   List,
   LoaderCircle,
-  Maximize2,
   MoreHorizontal,
-  Package,
   Pencil,
   RefreshCw,
   Rocket,
@@ -58,27 +42,45 @@ import {
   OpenPath,
   PickLocalDir,
   PickLocalFiles,
-  SftpChmod,
   CancelTransfer,
   SftpDelete,
   SftpDownload,
-  SftpCopyRemote,
   SftpExtract,
   SftpHome,
   SftpList,
   SftpMkdir,
-  SftpReadFile,
   SessionCwd,
   SftpRename,
   SftpUploadMany,
-  SftpWriteFile,
-  Sessions,
   SyncHistory,
 } from '../../wailsjs/go/main/App'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 import { errorText } from '../lib/api'
 import { emitCanvasRipple, useDropletIndicator } from '../lib/motion'
 import { setRemotePathDrag } from '../lib/remotePathDrag'
+import {
+  archiveStem,
+  archiveType,
+  entrySize,
+  entryType,
+  fileVisual,
+  formatBytes,
+  imageMimeType,
+  joinPath,
+  normalize,
+  ownerMode,
+  parentOf,
+  splitPath,
+  type ArchiveType,
+} from '../lib/sftpFiles'
+import { filterAndSortSftpRows, nextSftpSort, type SftpSortDir, type SftpSortKey } from '../lib/sftpRows'
+
+const SftpLogTailDialog = defineAsyncComponent(() => import('./sftp/SftpLogTailDialog.vue'))
+const SftpImagePreviewDialog = defineAsyncComponent(() => import('./sftp/SftpImagePreviewDialog.vue'))
+const SftpTextEditorDialog = defineAsyncComponent(() => import('./sftp/SftpTextEditorDialog.vue'))
+const SftpPermissionDialog = defineAsyncComponent(() => import('./sftp/SftpPermissionDialog.vue'))
+const SftpRemoteCopyDialog = defineAsyncComponent(() => import('./sftp/SftpRemoteCopyDialog.vue'))
+const SftpTransferCenterDialog = defineAsyncComponent(() => import('./sftp/SftpTransferCenterDialog.vue'))
 
 /**
  * Event payload of `sftp:progress`. The Go struct is not reachable from a bound
@@ -150,41 +152,11 @@ interface FileContextMenu {
 }
 
 type InlineKind = 'mkdir' | 'rename' | ''
-type PermissionBit = 1 | 2 | 4
-type EditorNotice = { kind: 'loading' | 'success' | 'error'; text: string }
 type UploadConflictChoice = 'overwrite' | 'skip' | 'cancel'
 interface UploadConflictDialog {
   names: string[]
   total: number
   target: string
-}
-
-interface ArchiveType {
-  label: string
-  suffix: string
-  single: boolean
-}
-
-type FileIconTone =
-  | 'archive'
-  | 'code'
-  | 'config'
-  | 'data'
-  | 'document'
-  | 'folder'
-  | 'generic'
-  | 'image'
-  | 'key'
-  | 'link'
-  | 'media'
-  | 'package'
-  | 'pdf'
-  | 'presentation'
-  | 'spreadsheet'
-
-interface FileVisual {
-  icon: Component
-  tone: FileIconTone
 }
 
 interface DeleteProgress {
@@ -211,79 +183,11 @@ const emit = defineEmits<{
   (e: 'error', message: string): void
   (e: 'notice', message: string): void
   (e: 'deploy-jar', target: { dir: string; jar: string }): void
+  (e: 'transfer-state', state: { running: number; total: number; open: boolean }): void
 }>()
 
 const LIST_LIMIT = 200
-const READ_LIMIT = 2 * 1024 * 1024
-const SAVE_LIMIT = 1024 * 1024
 const SUMMARY_LINGER_MS = 8000
-const PERMISSION_OPTIONS: Array<{ label: string; bit: PermissionBit }> = [
-  { label: '读取', bit: 4 },
-  { label: '写入', bit: 2 },
-  { label: '执行', bit: 1 },
-]
-const PERMISSION_SCOPES = [0, 1, 2]
-const ARCHIVE_TYPES: ArchiveType[] = [
-  { label: 'TAR.BZ2', suffix: '.tar.bz2', single: false },
-  { label: 'TAR.GZ', suffix: '.tar.gz', single: false },
-  { label: 'TAR.XZ', suffix: '.tar.xz', single: false },
-  { label: 'TAR.ZST', suffix: '.tar.zst', single: false },
-  { label: 'TBZ2', suffix: '.tbz2', single: false },
-  { label: 'TBZ', suffix: '.tbz', single: false },
-  { label: 'TGZ', suffix: '.tgz', single: false },
-  { label: 'TXZ', suffix: '.txz', single: false },
-  { label: 'TZST', suffix: '.tzst', single: false },
-  { label: 'ZIP', suffix: '.zip', single: false },
-  { label: 'TAR', suffix: '.tar', single: false },
-  { label: '7Z', suffix: '.7z', single: false },
-  { label: 'RAR', suffix: '.rar', single: false },
-  { label: 'BZ2 单文件', suffix: '.bz2', single: true },
-  { label: 'GZ 单文件', suffix: '.gz', single: true },
-  { label: 'XZ 单文件', suffix: '.xz', single: true },
-  { label: 'ZST 单文件', suffix: '.zst', single: true },
-]
-const FILE_VISUALS: Record<FileIconTone, FileVisual> = {
-  archive: { icon: FileArchive, tone: 'archive' },
-  code: { icon: FileCode2, tone: 'code' },
-  config: { icon: FileCog, tone: 'config' },
-  data: { icon: FileJson2, tone: 'data' },
-  document: { icon: FileText, tone: 'document' },
-  folder: { icon: Folder, tone: 'folder' },
-  generic: { icon: File, tone: 'generic' },
-  image: { icon: FileImage, tone: 'image' },
-  key: { icon: FileKey2, tone: 'key' },
-  link: { icon: Link, tone: 'link' },
-  media: { icon: FileVideo, tone: 'media' },
-  package: { icon: Package, tone: 'package' },
-  pdf: { icon: FileText, tone: 'pdf' },
-  presentation: { icon: FileChartColumn, tone: 'presentation' },
-  spreadsheet: { icon: FileSpreadsheet, tone: 'spreadsheet' },
-}
-const AUDIO_FILE_VISUAL: FileVisual = { icon: FileAudio, tone: 'media' }
-const DATABASE_FILE_VISUAL: FileVisual = { icon: Database, tone: 'data' }
-const FONT_FILE_VISUAL: FileVisual = { icon: FileType2, tone: 'document' }
-const SCRIPT_FILE_VISUAL: FileVisual = { icon: FileTerminal, tone: 'code' }
-const ARCHIVE_EXTENSIONS = new Set(['cab', 'lz', 'lz4', 'lzh', 'arj'])
-const SPREADSHEET_EXTENSIONS = new Set(['xls', 'xlsx', 'xlsm', 'xlsb', 'ods', 'csv', 'tsv', 'numbers'])
-const DOCUMENT_EXTENSIONS = new Set(['doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'markdown', 'pages'])
-const PRESENTATION_EXTENSIONS = new Set(['ppt', 'pptx', 'pptm', 'odp', 'key'])
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'avif'])
-const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'mov', 'avi', 'webm', 'flv', 'wmv', 'm4v', 'mpeg', 'mpg'])
-const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'wma'])
-const CODE_EXTENSIONS = new Set([
-  'c', 'cc', 'cpp', 'cs', 'css', 'dart', 'go', 'h', 'hpp', 'html', 'java', 'js', 'jsx', 'kt', 'kts',
-  'less', 'lua', 'php', 'py', 'rb', 'rs', 'sass', 'scala', 'scss', 'sql', 'swift', 'ts', 'tsx', 'vue',
-])
-const SCRIPT_EXTENSIONS = new Set(['sh', 'bash', 'zsh', 'fish', 'bat', 'cmd', 'ps1'])
-const DATA_EXTENSIONS = new Set(['json', 'jsonl', 'xml', 'yaml', 'yml', 'toml', 'properties'])
-const DATABASE_EXTENSIONS = new Set(['db', 'db3', 'sqlite', 'sqlite3', 'mdb', 'accdb'])
-const PACKAGE_EXTENSIONS = new Set(['jar', 'war', 'ear', 'apk', 'deb', 'rpm', 'dmg', 'iso', 'pkg', 'whl'])
-const KEY_EXTENSIONS = new Set(['pem', 'key', 'crt', 'cer', 'p12', 'pfx', 'pub'])
-const FONT_EXTENSIONS = new Set(['ttf', 'otf', 'woff', 'woff2', 'eot'])
-const CONFIG_NAMES = new Set([
-  '.dockerignore', '.editorconfig', '.env', '.gitattributes', '.gitignore', '.npmrc', '.prettierrc',
-  'dockerfile', 'jenkinsfile', 'makefile', 'nginx.conf', 'procfile',
-])
 
 const tab = ref<'files' | 'history'>('files')
 const fileView = ref<'list' | 'grid'>('list')
@@ -297,14 +201,52 @@ const pathHistoryIndex = ref(-1)
 // path bar
 const basePath = ref('')
 const pathDraft = ref('')
+const pathEditing = ref(false)
+const pathInputRef = ref<HTMLInputElement | null>(null)
 const outerLoading = ref(false)
 const pathBusy = ref(false)
 const syncWithTerminal = ref(true)
+const showTypeColumn = ref(false)
 
 // listing
 const rows = ref<Row[]>([])
 const showDotfiles = ref(true)
-const visibleRows = computed(() => (showDotfiles.value ? rows.value : rows.value.filter((row) => !row.entry.name.startsWith('.'))))
+const fileFilter = ref('')
+const fileFilterOpen = ref(false)
+const fileFilterRef = ref<HTMLInputElement | null>(null)
+const sortKey = ref<SftpSortKey>('name')
+const sortDir = ref<SftpSortDir>('asc')
+const visibleRows = computed(() =>
+  filterAndSortSftpRows(rows.value, {
+    showDotfiles: showDotfiles.value,
+    query: fileFilter.value,
+    sortKey: sortKey.value,
+    sortDir: sortDir.value,
+  }),
+)
+
+function toggleSort(key: SftpSortKey) {
+  const next = nextSftpSort(sortKey.value, sortDir.value, key)
+  sortKey.value = next.key
+  sortDir.value = next.dir
+}
+
+function toggleFileFilter() {
+  if (fileFilterOpen.value && !fileFilter.value) {
+    fileFilterOpen.value = false
+    return
+  }
+  fileFilterOpen.value = true
+  void nextTick(() => {
+    fileFilterRef.value?.focus()
+    fileFilterRef.value?.select()
+  })
+}
+
+function clearFileFilter() {
+  fileFilter.value = ''
+  fileFilterOpen.value = false
+}
 const rippleCanvas = ref<HTMLCanvasElement | null>(null)
 const checked = ref<string[]>([])
 // 行渲染里每行查一次数组是 O(n²)；查 Set 是 O(1)。
@@ -312,7 +254,18 @@ const checkedSet = computed(() => new Set(checked.value))
 const allChecked = computed(() => visibleRows.value.length > 0 && visibleRows.value.every((row) => checkedSet.value.has(row.entry.path)))
 const selectedPath = ref('')
 const lastError = ref('')
-const confirmBox = ref<{ text: string; action: () => void } | null>(null)
+interface ConfirmBoxState {
+  title: string
+  subtitle?: string
+  target?: string
+  text: string
+  warning?: string
+  confirmLabel?: string
+  kind?: 'delete' | 'warn'
+  action: () => void
+}
+
+const confirmBox = ref<ConfirmBoxState | null>(null)
 const contextMenu = ref<FileContextMenu | null>(null)
 const contextMenuEl = ref<HTMLDivElement | null>(null)
 const pressedPath = ref('')
@@ -344,12 +297,7 @@ const inlineSubmitDisabled = computed(() => {
 })
 
 // permission editor
-const permissionOpen = ref(false)
-const permissionPath = ref('')
-const permissionName = ref('')
-const permissionValue = ref('644')
-const permissionBusy = ref(false)
-const permissionError = ref('')
+const permissionTarget = ref<Row | null>(null)
 
 // remote archive extraction
 const extractOpen = ref(false)
@@ -378,35 +326,18 @@ const uploadConflict = ref<UploadConflictDialog | null>(null)
 const transfers = ref<TransferRow[]>([])
 const summary = ref<Summary | null>(null)
 const transferDetailsOpen = ref(false)
-const transferFilter = ref<'all' | 'download' | 'upload' | 'copy'>('all')
+const transferDialogMounted = ref(false)
+watch(transferDetailsOpen, (open) => {
+  if (open) transferDialogMounted.value = true
+})
 let resolveUploadConflict: ((choice: UploadConflictChoice) => void) | null = null
 
-// remote-to-remote copy
-const remoteCopyOpen = ref(false)
-const remoteCopyBusy = ref(false)
-const remoteCopySessions = ref<model.SessionInfo[]>([])
-const remoteCopyDestinationSession = ref('')
-const remoteCopyDestinationDir = ref('')
-const remoteCopyOverwrite = ref(false)
-const remoteCopyError = ref('')
-const remoteCopySource = computed(() => actionRows.value.length === 1 ? actionRows.value[0] : null)
-
-// text editor
-const editorOpen = ref(false)
-const editorPath = ref('')
-const editorText = ref('')
-const editorOriginal = ref('')
-const editorBytes = ref(0)
-const editorLoading = ref(false)
-const editorSaving = ref(false)
-const editorLoadFailed = ref(false)
-const editorNotice = ref<EditorNotice | null>(null)
-const editorTextarea = ref<HTMLTextAreaElement | null>(null)
-const editorSearchInput = ref<HTMLInputElement | null>(null)
-const editorSearchOpen = ref(false)
-const editorSearchQuery = ref('')
-const editorSearchCaseSensitive = ref(false)
-const editorSearchIndex = ref(0)
+// remote-to-remote copy, tail log viewer, image previewer, text editor
+const remoteCopyTarget = ref<Row | null>(null)
+const tailTarget = ref<Row | null>(null)
+const imagePreviewTarget = ref<Row | null>(null)
+const editorTargetPath = ref('')
+const editorDialogRef = ref<{ openSearch: () => void; requestClose: () => void } | null>(null)
 
 // history
 const history = ref<model.SyncRecord[]>([])
@@ -417,57 +348,6 @@ const timers = new Set<number>()
 let cwdSyncTimer: number | null = null
 let cwdSyncBusy = false
 
-const tooBigToSave = computed(() => editorBytes.value > SAVE_LIMIT)
-const editorDirty = computed(() => editorText.value !== editorOriginal.value)
-const editorSearchMatches = computed(() => {
-  const query = editorSearchQuery.value
-  if (!query) return []
-  const source = editorSearchCaseSensitive.value ? editorText.value : editorText.value.toLocaleLowerCase()
-  const needle = editorSearchCaseSensitive.value ? query : query.toLocaleLowerCase()
-  const matches: Array<{ start: number; end: number }> = []
-  let from = 0
-  while (from <= source.length - needle.length) {
-    const start = source.indexOf(needle, from)
-    if (start < 0) break
-    matches.push({ start, end: start + needle.length })
-    from = start + Math.max(needle.length, 1)
-  }
-  return matches
-})
-const editorSearchCount = computed(() => editorSearchMatches.value.length)
-const editorSearchPosition = computed(() => editorSearchCount.value ? editorSearchIndex.value + 1 : 0)
-// 字节数只用于展示；每次按键把整篇（最大 2MB）重新编码太贵，防抖后算一次。
-const editorDraftBytes = ref(0)
-let editorBytesTimer: number | null = null
-watch(
-  editorText,
-  (text) => {
-    if (editorBytesTimer !== null) window.clearTimeout(editorBytesTimer)
-    editorBytesTimer = window.setTimeout(() => {
-      editorBytesTimer = null
-      editorDraftBytes.value = new TextEncoder().encode(text).length
-    }, 250)
-  },
-  { immediate: true },
-)
-const permissionValid = computed(() => /^[0-7]{3,4}$/.test(permissionValue.value.trim()))
-const permissionPreview = computed(() => {
-  if (!permissionValid.value) return '请输入 3~4 位八进制权限'
-  return permissionValue.value
-    .trim()
-    .slice(-3)
-    .split('')
-    .map((digit) => {
-      const value = Number(digit)
-      return `${value & 4 ? 'r' : '-'}${value & 2 ? 'w' : '-'}${value & 1 ? 'x' : '-'}`
-    })
-    .join('')
-})
-const detailedTransfers = computed(() => [...transfers.value].reverse().filter((row) => transferFilter.value === 'all' || row.direction === transferFilter.value))
-const latestTransfer = computed<TransferRow | null>(() => detailedTransfers.value[0] ?? null)
-const downloadCount = computed(() => transfers.value.filter((row) => row.direction === 'download').length)
-const uploadCount = computed(() => transfers.value.filter((row) => row.direction === 'upload').length)
-const copyCount = computed(() => transfers.value.filter((row) => row.direction === 'copy').length)
 const transferStats = computed(() => {
   let running = 0
   let completed = 0
@@ -490,8 +370,6 @@ const transferStats = computed(() => {
     percent: total > 0 ? Math.min(100, Math.max(0, (current / total) * 100)) : 0,
   }
 })
-const hasFinishedTransfers = computed(() => transfers.value.some((row) => row.done || !!row.error))
-
 const selectedRow = computed<Row | null>(() => rows.value.find((r) => r.entry.path === selectedPath.value) ?? null)
 const selectedRows = computed<Row[]>(() => {
   const set = checkedSet.value
@@ -564,143 +442,6 @@ function needSession(): boolean {
   return false
 }
 
-// ---------- formatting ----------
-
-function formatBytes(n: number): string {
-  const v = Number(n)
-  if (!Number.isFinite(v) || v < 0) return '-'
-  if (v < 1024) return `${Math.round(v)} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let value = v / 1024
-  let i = 0
-  while (value >= 1024 && i < units.length - 1) {
-    value /= 1024
-    i++
-  }
-  const digits = value >= 100 ? 0 : 1
-  return `${value.toFixed(digits)} ${units[i]}`
-}
-
-function entrySize(entry: model.SFTPEntry): string {
-  return entry.dir ? '—' : formatBytes(entry.size)
-}
-
-function entryType(entry: model.SFTPEntry): string {
-  if (entry.symlink) return entry.dir ? '链接 → 目录' : '链接'
-  if (entry.dir) return '目录'
-  const dot = entry.name.lastIndexOf('.')
-  if (dot <= 0 || dot === entry.name.length - 1) return '文件'
-  return `${entry.name.slice(dot + 1).toLowerCase()} 文件`
-}
-
-function fileVisual(entry: model.SFTPEntry): FileVisual {
-  if (entry.dir) return FILE_VISUALS.folder
-  if (entry.symlink) return FILE_VISUALS.link
-
-  const lower = entry.name.trim().toLowerCase()
-  const dot = lower.lastIndexOf('.')
-  const extension = dot >= 0 && dot < lower.length - 1 ? lower.slice(dot + 1) : ''
-
-  if (archiveType(lower) || ARCHIVE_EXTENSIONS.has(extension)) return FILE_VISUALS.archive
-  if (SPREADSHEET_EXTENSIONS.has(extension)) return FILE_VISUALS.spreadsheet
-  if (extension === 'pdf') return FILE_VISUALS.pdf
-  if (DOCUMENT_EXTENSIONS.has(extension) || ['license', 'readme', 'changelog'].includes(lower)) return FILE_VISUALS.document
-  if (PRESENTATION_EXTENSIONS.has(extension)) return FILE_VISUALS.presentation
-  if (IMAGE_EXTENSIONS.has(extension)) return FILE_VISUALS.image
-  if (VIDEO_EXTENSIONS.has(extension)) return FILE_VISUALS.media
-  if (AUDIO_EXTENSIONS.has(extension)) return AUDIO_FILE_VISUAL
-  if (SCRIPT_EXTENSIONS.has(extension)) return SCRIPT_FILE_VISUAL
-  if (CODE_EXTENSIONS.has(extension)) return FILE_VISUALS.code
-  if (CONFIG_NAMES.has(lower) || ['cfg', 'conf', 'config', 'env', 'ini'].includes(extension)) return FILE_VISUALS.config
-  if (DATA_EXTENSIONS.has(extension)) return FILE_VISUALS.data
-  if (DATABASE_EXTENSIONS.has(extension)) return DATABASE_FILE_VISUAL
-  if (PACKAGE_EXTENSIONS.has(extension)) return FILE_VISUALS.package
-  if (KEY_EXTENSIONS.has(extension)) return FILE_VISUALS.key
-  if (FONT_EXTENSIONS.has(extension)) return FONT_FILE_VISUAL
-  if (['log', 'out', 'trace'].includes(extension)) return FILE_VISUALS.document
-  return FILE_VISUALS.generic
-}
-
-function archiveType(name: string): ArchiveType | null {
-  const lower = (name ?? '').trim().toLowerCase()
-  return ARCHIVE_TYPES.find((type) => lower.length > type.suffix.length && lower.endsWith(type.suffix)) ?? null
-}
-
-function archiveStem(name: string, type: ArchiveType): string {
-  const stem = name.slice(0, Math.max(0, name.length - type.suffix.length)).trim()
-  return stem || '解压内容'
-}
-
-function ownerMode(mode: string): string {
-  const text = (mode ?? '').trim()
-  if (text.length < 10) return text || '-'
-  return text.slice(1, 10)
-}
-
-function octalFromMode(mode: string): string {
-  const text = (mode ?? '').trim()
-  if (text.length < 10) return ''
-  const triples = [text.slice(1, 4), text.slice(4, 7), text.slice(7, 10)]
-  let out = ''
-  for (const triple of triples) {
-    if (!/^[rwxsStT-]{3}$/.test(triple)) return ''
-    let value = 0
-    if (triple[0] === 'r') value += 4
-    if (triple[1] === 'w') value += 2
-    if (/[xs]/.test(triple[2])) value += 1
-    if (/[sS]/.test(triple[2])) value += 4
-    if (/[tT]/.test(triple[2])) value += 4
-    out += String(value & 7)
-  }
-  return out
-}
-
-function splitPath(p: string): Array<{ label: string; path: string }> {
-  const text = (p ?? '').trim()
-  if (!text || text === '/') return []
-  const parts = text.split('/').filter((s) => s.length > 0)
-  const out: Array<{ label: string; path: string }> = []
-  let acc = ''
-  for (const part of parts) {
-    acc += `/${part}`
-    out.push({ label: part, path: acc })
-  }
-  return out
-}
-
-// ---------- remote path helpers (POSIX) ----------
-
-function normalize(dir: string): string {
-  const text = (dir ?? '').trim()
-  if (!text) return ''
-  const absolute = text.startsWith('/')
-  const out: string[] = []
-  for (const part of text.split('/')) {
-    if (part === '' || part === '.') continue
-    if (part === '..') {
-      if (out.length > 0 && out[out.length - 1] !== '..') out.pop()
-      else if (!absolute) out.push('..')
-      continue
-    }
-    out.push(part)
-  }
-  const joined = out.join('/')
-  if (absolute) return joined ? `/${joined}` : '/'
-  return joined
-}
-
-function joinPath(dir: string, name: string): string {
-  const d = (dir ?? '').trim()
-  const n = (name ?? '').trim()
-  if (!d) return n
-  if (!n) return d
-  return normalize(`${d.replace(/\/+$/, '')}/${n}`)
-}
-
-function parentOf(dir: string): string {
-  return normalize(joinPath(dir, '..')) || '/'
-}
-
 // ---------- listing ----------
 
 async function refresh() {
@@ -736,7 +477,10 @@ async function refresh() {
 async function goTo(dir: string, remember = true) {
   const target = normalize(dir)
   if (!props.sessionId) return
-  if (target !== basePath.value && inlineKind.value && !inlineBusy.value) closeInline()
+  if (target !== basePath.value) {
+    if (inlineKind.value && !inlineBusy.value) closeInline()
+    fileFilter.value = ''
+  }
   basePath.value = target
   pathDraft.value = target
   if (remember && pathHistory.value[pathHistoryIndex.value] !== target) {
@@ -765,8 +509,24 @@ async function manualGoTo(dir: string) {
   await goTo(dir)
 }
 
+function startPathEdit() {
+  pathDraft.value = basePath.value || pathDraft.value
+  pathEditing.value = true
+  void nextTick(() => {
+    pathInputRef.value?.focus()
+    pathInputRef.value?.select()
+  })
+}
+
+function cancelPathEdit() {
+  pathDraft.value = basePath.value
+  pathEditing.value = false
+}
+
 function submitPath() {
-  void manualGoTo(pathDraft.value)
+  const next = pathDraft.value
+  pathEditing.value = false
+  void manualGoTo(next)
 }
 
 function goUp() {
@@ -888,7 +648,15 @@ function contextOpen() {
   closeContextMenu()
   if (!row) return
   if (row.entry.dir) void manualGoTo(row.entry.path)
+  else if (imageMimeType(row.entry.name)) openImagePreview(row)
   else void openEditor(row)
+}
+
+function contextTail() {
+  const row = contextMenu.value?.row
+  closeContextMenu()
+  if (!row || row.entry.dir) return
+  openTailViewer(row)
 }
 
 function contextDownload() {
@@ -896,52 +664,11 @@ function contextDownload() {
   askDownload()
 }
 
-async function openRemoteCopyDialog() {
+function openRemoteCopyDialog() {
   closeContextMenu()
-  const source = remoteCopySource.value
+  const source = actionRows.value.length === 1 ? actionRows.value[0] : null
   if (!source || !needSession()) return
-  remoteCopyError.value = ''
-  remoteCopyDestinationDir.value = ''
-  remoteCopyOverwrite.value = false
-  try {
-    const sessions = await Sessions()
-    remoteCopySessions.value = (sessions ?? []).filter((item) => item.id !== props.sessionId)
-    remoteCopyDestinationSession.value = remoteCopySessions.value[0]?.id ?? ''
-    if (remoteCopyDestinationSession.value) {
-      try { remoteCopyDestinationDir.value = await SftpHome(remoteCopyDestinationSession.value) } catch { remoteCopyDestinationDir.value = '.' }
-    }
-    remoteCopyOpen.value = true
-  } catch (e) {
-    fail(e, '读取目标服务器')
-  }
-}
-
-function closeRemoteCopyDialog() {
-  if (remoteCopyBusy.value) return
-  remoteCopyOpen.value = false
-  remoteCopyError.value = ''
-}
-
-async function changeRemoteCopyDestination(id: string) {
-  remoteCopyDestinationSession.value = id
-  if (!id) return
-  try { remoteCopyDestinationDir.value = await SftpHome(id) } catch { remoteCopyDestinationDir.value = '.' }
-}
-
-async function submitRemoteCopy() {
-  const source = remoteCopySource.value
-  if (!source || !remoteCopyDestinationSession.value || remoteCopyBusy.value) return
-  const targetDir = remoteCopyDestinationDir.value.trim() || '.'
-  remoteCopyBusy.value = true
-  remoteCopyError.value = ''
-  try {
-    await SftpCopyRemote(props.sessionId, remoteCopyDestinationSession.value, source.entry.path, targetDir, remoteCopyOverwrite.value)
-    remoteCopyOpen.value = false
-  } catch (e) {
-    remoteCopyError.value = errorText(e)
-  } finally {
-    remoteCopyBusy.value = false
-  }
+  remoteCopyTarget.value = source
 }
 
 function contextExtract() {
@@ -1124,61 +851,14 @@ function openPermissionDialog() {
   const row = actionRows.value[0]
   if (!row || actionRows.value.length !== 1) return
   closeInline()
-  permissionPath.value = row.entry.path
-  permissionName.value = row.entry.name
-  permissionValue.value = octalFromMode(row.entry.mode) || '644'
-  permissionError.value = ''
-  permissionOpen.value = true
+  permissionTarget.value = row
 }
 
-function closePermissionDialog() {
-  if (permissionBusy.value) return
-  permissionOpen.value = false
-  permissionError.value = ''
-}
-
-function permissionChecked(scope: number, bit: PermissionBit): boolean {
-  if (!permissionValid.value) return false
-  const digit = Number(permissionValue.value.trim().slice(-3)[scope] ?? 0)
-  return (digit & bit) !== 0
-}
-
-function setPermission(scope: number, bit: PermissionBit, event: Event) {
-  const checked = (event.target as HTMLInputElement).checked
-  const current = permissionValid.value ? permissionValue.value.trim() : '000'
-  const prefix = current.length === 4 ? current[0] : ''
-  const digits = current.slice(-3).split('').map(Number)
-  const value = digits[scope] ?? 0
-  digits[scope] = checked ? value | bit : value & ~bit
-  permissionValue.value = `${prefix}${digits.join('')}`
-  permissionError.value = ''
-}
-
-function usePermissionPreset(value: string) {
-  permissionValue.value = value
-  permissionError.value = ''
-}
-
-async function submitPermission() {
-  const value = permissionValue.value.trim()
-  if (!permissionValid.value) {
-    permissionError.value = '请输入 3~4 位八进制权限，例如 644 或 0755。'
-    return
-  }
-  if (!needSession() || permissionBusy.value) return
-  permissionBusy.value = true
-  permissionError.value = ''
-  try {
-    await SftpChmod(props.sessionId, permissionPath.value, value)
-    permissionOpen.value = false
-    emit('notice', `“${permissionName.value}”权限已修改为 ${value}`)
-    await refresh()
-  } catch (e) {
-    permissionError.value = errorText(e)
-    fail(e, '修改权限')
-  } finally {
-    permissionBusy.value = false
-  }
+async function onPermissionApplied(value: string) {
+  const name = permissionTarget.value?.entry.name ?? ''
+  permissionTarget.value = null
+  emit('notice', `“${name}”权限已修改为 ${value}`)
+  await refresh()
 }
 
 // ---------- transfers ----------
@@ -1208,6 +888,10 @@ function onProgress(raw: unknown) {
       cancelling: false,
     }
     transfers.value.push(row)
+    // Pop open the transfer modal automatically when a new transfer starts.
+    if (!e.done) {
+      transferDetailsOpen.value = true
+    }
   }
   row.current = e.current
   if (e.total > 0) row.total = e.total
@@ -1259,12 +943,6 @@ function onFileOperationProgress(raw: unknown) {
   progress.currentPath = event.currentPath || progress.currentPath
   progress.itemCurrent = Math.max(0, event.current || 0)
   progress.itemTotal = Math.max(0, event.total || 0)
-}
-
-function percent(row: TransferRow): number {
-  if (row.total <= 0) return row.done ? 100 : 0
-  const value = Math.min(100, Math.max(0, (row.current / row.total) * 100))
-  return row.done && !row.error ? 100 : value
 }
 
 function operationPercent(current: number, total: number): number {
@@ -1402,12 +1080,6 @@ async function uploadSelectedPaths(paths: string[]): Promise<number> {
   return uploaded
 }
 
-function transferLabel(row: TransferRow): string {
-  if (row.error) return row.error.includes('传输已取消') ? '已取消' : '失败'
-  if (!row.done) return row.direction === 'copy' ? '复制中' : '进行中'
-  return '完成'
-}
-
 async function uploadPicked(isDir: boolean) {
   if (!needSession() || uploadBusy.value) return
   let picked: string[] = []
@@ -1440,12 +1112,28 @@ async function uploadPaths(paths: string[]): Promise<number> {
   return uploadSelectedPaths(picked)
 }
 
+watch(
+  [() => transferStats.value.running, () => transfers.value.length, transferDetailsOpen],
+  ([running, total, open]) => {
+    emit('transfer-state', { running, total, open })
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  emit('transfer-state', { running: 0, total: 0, open: false })
+})
+
 defineExpose({
   currentPath: () => basePath.value,
   uploadPaths,
+  openTransferDetails,
+  toggleTransferDetails: () => {
+    transferDetailsOpen.value = !transferDetailsOpen.value
+  },
   openEditorSearch: () => {
-    if (!editorOpen.value) return false
-    openEditorSearch()
+    if (!editorTargetPath.value) return false
+    editorDialogRef.value?.openSearch?.()
     return true
   },
 })
@@ -1504,12 +1192,21 @@ function askDelete() {
   const targets = actionRows.value
   if (targets.length === 0 || !needSession()) return
   const dirs = targets.filter((r) => r.entry.dir).length
-  const text =
-    targets.length === 1
-      ? `确认删除远端${targets[0]?.entry.dir ? '目录' : '文件'}“${targets[0]?.entry.name}”？此操作不可撤销。`
-      : `确认删除选中的 ${targets.length} 项（其中 ${dirs} 个目录）？此操作不可撤销。`
+  const single = targets.length === 1 ? targets[0] : null
   confirmBox.value = {
-    text: `${text}${dirs > 0 ? '\n目录将被递归删除（含全部子目录与文件）。' : ''}`,
+    title: single
+      ? (single.entry.dir ? '删除远端目录' : '删除远端文件')
+      : `删除选中的 ${targets.length} 个项目`,
+    subtitle: single ? single.entry.path : (dirs > 0 ? `包含 ${dirs} 个目录与 ${targets.length - dirs} 个文件` : basePath.value || '/'),
+    target: single
+      ? single.entry.name
+      : targets.slice(0, 3).map((r) => r.entry.name).join('、') + (targets.length > 3 ? ` 等 ${targets.length} 项` : ''),
+    text: single
+      ? `确定永久删除远端${single.entry.dir ? '目录' : '文件'}吗？此操作无法撤销。`
+      : `确定永久删除这 ${targets.length} 个远端项目吗？此操作无法撤销。`,
+    warning: dirs > 0 ? '目录将被递归删除，包含其内部全部子目录与文件。' : undefined,
+    confirmLabel: '确认删除',
+    kind: 'delete',
     action: () => {
       void doDelete(targets)
     },
@@ -1572,7 +1269,31 @@ function runConfirm() {
   box?.action()
 }
 
-// ---------- text editor ----------
+// ---------- tail / image preview / text editor triggers ----------
+
+function openTailViewer(row: Row) {
+  if (!needSession() || row.entry.dir) return
+  tailTarget.value = row
+}
+
+function openTailInEditor() {
+  const row = tailTarget.value
+  if (!row) return
+  tailTarget.value = null
+  openEditor(row)
+}
+
+function openImagePreview(row: Row) {
+  if (!needSession() || !imageMimeType(row.entry.name)) return
+  imagePreviewTarget.value = row
+}
+
+function downloadPreviewImage() {
+  const row = imagePreviewTarget.value
+  if (!row) return
+  imagePreviewTarget.value = null
+  void downloadRows([row])
+}
 
 function openEditor(row: Row) {
   if (!needSession()) return
@@ -1580,166 +1301,25 @@ function openEditor(row: Row) {
     fail('目录无法用文本编辑器打开', '编辑')
     return
   }
-  editorPath.value = row.entry.path
-  editorText.value = ''
-  editorOriginal.value = ''
-  editorBytes.value = 0
-  editorLoadFailed.value = false
-  editorSearchOpen.value = false
-  editorSearchQuery.value = ''
-  editorSearchIndex.value = 0
-  editorOpen.value = true
-  void loadEditorContent()
-}
-
-function editorVisualLineAt(index: number, textarea: HTMLTextAreaElement): number {
-  const style = getComputedStyle(textarea)
-  const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.55 || 18
-  const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
-  const width = Math.max(1, textarea.clientWidth - padding)
-  const canvas = document.createElement('canvas')
-  const context = canvas.getContext('2d')
-  if (!context) return Math.floor(editorText.value.slice(0, index).split('\n').length - 1)
-  context.font = style.font || `${style.fontSize} ${style.fontFamily}`
-
-  const before = editorText.value.slice(0, index).split('\n')
-  let visualLine = 0
-  for (const line of before) {
-    visualLine += Math.max(1, Math.ceil(context.measureText(line).width / width))
-  }
-  return Math.max(0, visualLine - 1)
-}
-
-function scrollEditorSearchMatch(match: { start: number; end: number }) {
-  const textarea = editorTextarea.value
-  if (!textarea) return
-  const style = getComputedStyle(textarea)
-  const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.55 || 18
-  const visualLine = editorVisualLineAt(match.start, textarea)
-  const target = visualLine * lineHeight - textarea.clientHeight * 0.38
-  const maxScroll = Math.max(0, textarea.scrollHeight - textarea.clientHeight)
-  textarea.scrollTop = Math.min(maxScroll, Math.max(0, target))
-}
-
-function selectEditorSearchMatch(focus = false) {
-  const match = editorSearchMatches.value[editorSearchIndex.value]
-  if (!match || !editorTextarea.value) return
-  if (focus) editorTextarea.value.focus()
-  editorTextarea.value.setSelectionRange(match.start, match.end)
-  scrollEditorSearchMatch(match)
-}
-
-function openEditorSearch() {
-  editorSearchOpen.value = true
-  void nextTick(() => {
-    editorSearchInput.value?.focus()
-    editorSearchInput.value?.select()
-    selectEditorSearchMatch()
-  })
-}
-
-function closeEditorSearch() {
-  editorSearchOpen.value = false
-  editorSearchQuery.value = ''
-  editorSearchIndex.value = 0
-  void nextTick(() => editorTextarea.value?.focus())
-}
-
-function moveEditorSearch(direction: 1 | -1) {
-  const count = editorSearchCount.value
-  if (!count) return
-  editorSearchIndex.value = (editorSearchIndex.value + direction + count) % count
-  void nextTick(() => selectEditorSearchMatch(true))
-}
-
-function refreshEditorSearch() {
-  const count = editorSearchCount.value
-  editorSearchIndex.value = count ? Math.min(editorSearchIndex.value, count - 1) : 0
-  void nextTick(selectEditorSearchMatch)
-}
-
-function onEditorKeydown(event: KeyboardEvent) {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-    event.preventDefault()
-    openEditorSearch()
+  if (imageMimeType(row.entry.name)) {
+    openImagePreview(row)
     return
   }
-  if (event.key === 'Escape' && editorSearchOpen.value) {
-    event.preventDefault()
-    closeEditorSearch()
-  }
+  editorTargetPath.value = row.entry.path
 }
 
-function onEditorSearchKeydown(event: KeyboardEvent) {
-  if (event.key === 'Enter') {
-    event.preventDefault()
-    moveEditorSearch(event.shiftKey ? -1 : 1)
-  } else if (event.key === 'Escape') {
-    event.preventDefault()
-    closeEditorSearch()
+function confirmDiscardEditor(payload: { path: string; name: string }) {
+  confirmBox.value = {
+    title: '放弃未保存的修改',
+    subtitle: payload.path || undefined,
+    target: payload.name || undefined,
+    text: '当前文件存在尚未保存的更改，关闭后这些修改将丢失。',
+    confirmLabel: '放弃并关闭',
+    kind: 'warn',
+    action: () => {
+      editorTargetPath.value = ''
+    },
   }
-}
-
-watch([editorSearchQuery, editorSearchCaseSensitive], refreshEditorSearch)
-
-async function loadEditorContent() {
-  if (!editorPath.value || editorLoading.value) return
-  const name = editorPath.value.split('/').pop() || editorPath.value
-  editorLoading.value = true
-  editorLoadFailed.value = false
-  editorNotice.value = { kind: 'loading', text: `正在读取 ${name}…` }
-  try {
-    const text = await SftpReadFile(props.sessionId, editorPath.value, READ_LIMIT)
-    editorText.value = text ?? ''
-    editorOriginal.value = editorText.value
-    editorBytes.value = new TextEncoder().encode(editorText.value).length
-    editorNotice.value = { kind: 'success', text: `已加载 · ${formatBytes(editorBytes.value)}` }
-  } catch (e) {
-    editorLoadFailed.value = true
-    editorNotice.value = { kind: 'error', text: `读取失败：${errorText(e)}` }
-    fail(e, `读取 ${name}`)
-  } finally {
-    editorLoading.value = false
-  }
-}
-
-async function saveEditor() {
-  if (!needSession()) return
-  if (tooBigToSave.value) {
-    const text = `文件超过 1 MB（${formatBytes(editorBytes.value)}），已禁止保存以免破坏内容`
-    editorNotice.value = { kind: 'error', text }
-    fail(text, '保存')
-    return
-  }
-  editorSaving.value = true
-  editorNotice.value = { kind: 'loading', text: '正在保存到远程主机…' }
-  try {
-    await SftpWriteFile(props.sessionId, editorPath.value, editorText.value)
-    editorOriginal.value = editorText.value
-    editorBytes.value = new TextEncoder().encode(editorText.value).length
-    editorNotice.value = { kind: 'success', text: `保存成功 · ${formatBytes(editorBytes.value)}` }
-    emit('notice', `“${editorPath.value.split('/').pop() ?? editorPath.value}”已保存`)
-  } catch (e) {
-    editorNotice.value = { kind: 'error', text: `保存失败：${errorText(e)}` }
-    fail(e, '保存')
-  } finally {
-    editorSaving.value = false
-  }
-}
-
-function requestCloseEditor() {
-  if (editorSaving.value) return
-  if (editorDirty.value) {
-    confirmBox.value = {
-      text: `“${editorPath.value.split('/').pop() ?? ''}”有未保存的修改，确认放弃并关闭？`,
-      action: () => {
-        editorOpen.value = false
-      },
-    }
-    return
-  }
-  editorOpen.value = false
-  editorNotice.value = null
 }
 
 // ---------- history ----------
@@ -1762,7 +1342,10 @@ async function loadHistory() {
 
 async function clearHistory() {
   confirmBox.value = {
-    text: '确认清空全部传输历史？记录不可恢复。',
+    title: '清空传输历史',
+    text: '确认清空全部传输历史记录？此操作不可恢复。',
+    confirmLabel: '清空历史',
+    kind: 'delete',
     action: () => {
       void (async () => {
         try {
@@ -1777,7 +1360,9 @@ async function clearHistory() {
 }
 
 function historyDirection(rec: model.SyncRecord): string {
-  return rec.direction === 'download' ? '↓ 下载' : '↑ 上传'
+  if (rec.direction === 'download') return '↓ 下载'
+  if (rec.direction === 'copy') return '⇄ 复制'
+  return '↑ 上传'
 }
 
 function historyLocalPath(rec: model.SyncRecord): string {
@@ -1915,10 +1500,10 @@ function onPaste(event: ClipboardEvent) {
 // ---------- keyboard ----------
 
 function onKeydown(event: KeyboardEvent) {
-  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f' && editorOpen.value) {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f' && editorTargetPath.value) {
     event.preventDefault()
     event.stopPropagation()
-    openEditorSearch()
+    editorDialogRef.value?.openSearch?.()
     return
   }
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'v') {
@@ -1949,16 +1534,28 @@ function onKeydown(event: KeyboardEvent) {
       closeExtractDialog()
       return
     }
+    if (remoteCopyTarget.value) {
+      remoteCopyTarget.value = null
+      return
+    }
     if (confirmBox.value) {
       closeConfirm()
       return
     }
-    if (permissionOpen.value) {
-      closePermissionDialog()
+    if (permissionTarget.value) {
+      permissionTarget.value = null
       return
     }
-    if (editorOpen.value) {
-      requestCloseEditor()
+    if (tailTarget.value) {
+      tailTarget.value = null
+      return
+    }
+    if (imagePreviewTarget.value) {
+      imagePreviewTarget.value = null
+      return
+    }
+    if (editorTargetPath.value) {
+      editorDialogRef.value?.requestClose?.()
       return
     }
     if (inlineKind.value) {
@@ -2001,7 +1598,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (uploadConflict.value) chooseUploadConflict('cancel')
-  if (editorBytesTimer !== null) window.clearTimeout(editorBytesTimer)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('paste', onPaste)
   stopActivityClock()
@@ -2027,37 +1623,58 @@ onBeforeUnmount(() => {
         <button class="tab" role="tab" :aria-selected="tab === 'history'" :class="{ active: tab === 'history' }" @click="switchTab('history')">传输历史</button>
       </div>
       <span class="tabs-spacer"></span>
+      <button
+        v-if="tab === 'files'"
+        class="sync-toggle"
+        :class="{ active: syncWithTerminal }"
+        :aria-pressed="syncWithTerminal"
+        title="路径联动：终端 cd 时同步切换文件目录"
+        @click="toggleSyncWithTerminal"
+      >
+        <Link :size="12" /><span>联动</span>
+      </button>
       <button class="mini icon-only" title="关闭文件面板" aria-label="关闭文件面板" @click="emit('close')"><X :size="14" /></button>
     </div>
 
-    <!-- path bar -->
+    <!-- hybrid path & breadcrumb bar -->
     <div class="bar">
-      <button class="nav-button" title="后退" aria-label="后退" :disabled="pathBusy || pathHistoryIndex <= 0" @click="navigateHistory(-1)"><ArrowLeft :size="15" /></button>
-      <button class="nav-button" title="前进" aria-label="前进" :disabled="pathBusy || pathHistoryIndex >= pathHistory.length - 1" @click="navigateHistory(1)"><ArrowRight :size="15" /></button>
-      <button class="nav-button" title="上级目录" @click="goUp"><ArrowUp :size="15" /></button>
-      <button class="nav-button" title="远端主目录" @click="goHome(true)"><House :size="15" /></button>
-      <input
-        v-model="pathDraft"
-        class="path-input"
-        spellcheck="false"
-        aria-label="远端路径"
-        placeholder="远端路径，回车跳转"
-        @keydown.enter.prevent="submitPath"
-      />
-      <button class="nav-button" title="刷新 (F5)" aria-label="刷新目录" :disabled="pathBusy" @click="triggerRefreshWithRipple"><RefreshCw :size="15" :class="{ spin: pathBusy }" /></button>
-    </div>
-
-    <div class="path-meta">
-      <div class="crumbs" aria-label="目录层级">
-        <button class="crumb" title="根目录" @click="manualGoTo('/')">/</button>
-        <template v-for="seg in pathSegments" :key="seg.path">
-          <span class="crumb-sep">›</span>
-          <button class="crumb" :title="seg.path" @click="manualGoTo(seg.path)">{{ seg.label }}</button>
+      <button class="nav-button" title="后退" aria-label="后退" :disabled="pathBusy || pathHistoryIndex <= 0" @click="navigateHistory(-1)"><ArrowLeft :size="14" /></button>
+      <button class="nav-button" title="前进" aria-label="前进" :disabled="pathBusy || pathHistoryIndex >= pathHistory.length - 1" @click="navigateHistory(1)"><ArrowRight :size="14" /></button>
+      <button class="nav-button" title="上级目录" aria-label="上级目录" @click="goUp"><ArrowUp :size="14" /></button>
+      <button class="nav-button" title="远端主目录" aria-label="远端主目录" @click="goHome(true)"><House :size="14" /></button>
+      <div class="path-hybrid" :class="{ editing: pathEditing }" @click.self="startPathEdit">
+        <input
+          v-if="pathEditing"
+          ref="pathInputRef"
+          v-model="pathDraft"
+          class="path-input"
+          spellcheck="false"
+          aria-label="远端路径"
+          placeholder="输入远端路径，回车跳转"
+          @keydown.enter.prevent="submitPath"
+          @keydown.esc.prevent="cancelPathEdit"
+          @blur="cancelPathEdit"
+        />
+        <template v-else>
+          <div class="crumbs" aria-label="目录层级" @click.self="startPathEdit" @dblclick="startPathEdit">
+            <button class="crumb" title="根目录" @click="manualGoTo('/')">/</button>
+            <template v-for="seg in pathSegments" :key="seg.path">
+              <span class="crumb-sep">›</span>
+              <button class="crumb" :title="seg.path" @click="manualGoTo(seg.path)">{{ seg.label }}</button>
+            </template>
+          </div>
+          <button
+            type="button"
+            class="path-edit-btn"
+            title="输入或编辑路径"
+            aria-label="编辑远端路径"
+            @click.stop="startPathEdit"
+          >
+            <Pencil :size="11" />
+          </button>
         </template>
       </div>
-      <button class="sync-toggle" :class="{ active: syncWithTerminal }" :aria-pressed="syncWithTerminal" title="路径联动：终端 cd 时同步切换文件目录" @click="toggleSyncWithTerminal">
-        <Link :size="13" /><span>路径联动</span>
-      </button>
+      <button class="nav-button" title="刷新 (F5)" aria-label="刷新目录" :disabled="pathBusy" @click="triggerRefreshWithRipple"><RefreshCw :size="14" :class="{ spin: pathBusy }" /></button>
     </div>
 
     <p v-if="lastError" class="error-strip">
@@ -2102,6 +1719,16 @@ onBeforeUnmount(() => {
         </button>
         <button
           class="btn sm"
+          :class="{ on: fileFilterOpen || Boolean(fileFilter) }"
+          title="过滤当前目录文件名"
+          aria-label="过滤当前目录文件名"
+          :aria-pressed="fileFilterOpen || Boolean(fileFilter)"
+          @click="toggleFileFilter"
+        >
+          <Search :size="14" />
+        </button>
+        <button
+          class="btn sm"
           :class="{ on: !showDotfiles }"
           :title="showDotfiles ? '隐藏点文件 (.*)' : '显示隐藏点文件 (.*)'"
           :aria-label="showDotfiles ? '隐藏点文件' : '显示隐藏点文件'"
@@ -2120,14 +1747,65 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="table file-table" :class="{ 'grid-view': fileView === 'grid' }">
-        <div class="thead">
+      <div v-if="fileFilterOpen || fileFilter" class="file-filter-bar">
+        <Search :size="13" />
+        <input
+          ref="fileFilterRef"
+          v-model="fileFilter"
+          type="text"
+          placeholder="过滤当前目录文件或文件夹…"
+          aria-label="过滤当前目录文件"
+          spellcheck="false"
+          @keydown.esc.prevent="clearFileFilter"
+        />
+        <span class="file-filter-count">{{ visibleRows.length }} / {{ rows.length }}</span>
+        <button type="button" class="file-filter-clear" title="关闭过滤（Esc）" aria-label="关闭过滤" @click="clearFileFilter">
+          <X :size="12" />
+        </button>
+      </div>
+
+      <div class="table file-table" :class="{ 'grid-view': fileView === 'grid', 'with-type-col': showTypeColumn }">
+        <div
+          class="thead"
+          :title="showTypeColumn ? '右键隐藏类型列' : '右键显示类型列'"
+          @contextmenu.prevent="showTypeColumn = !showTypeColumn"
+        >
           <span class="col-check"><input type="checkbox" :checked="allChecked" :indeterminate="checked.length > 0 && !allChecked" aria-label="全选当前目录" @change="toggleAllChecks" /></span>
-          <span>名称</span>
-          <span>类型</span>
-          <span class="col-num">大小</span>
-          <span>权限</span>
-          <span>修改时间</span>
+          <button
+            type="button"
+            class="sort-head"
+            :class="{ active: sortKey === 'name' }"
+            :aria-sort="sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
+            @click="toggleSort('name')"
+          >
+            <span>名称</span>
+            <ChevronUp v-if="sortKey === 'name' && sortDir === 'asc'" :size="11" />
+            <ChevronDown v-else-if="sortKey === 'name' && sortDir === 'desc'" :size="11" />
+          </button>
+          <span v-if="showTypeColumn" class="col-type">类型</span>
+          <button
+            type="button"
+            class="sort-head col-num col-size"
+            :class="{ active: sortKey === 'size' }"
+            :aria-sort="sortKey === 'size' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
+            @click="toggleSort('size')"
+          >
+            <span>大小</span>
+            <ChevronUp v-if="sortKey === 'size' && sortDir === 'asc'" :size="11" />
+            <ChevronDown v-else-if="sortKey === 'size' && sortDir === 'desc'" :size="11" />
+          </button>
+          <span class="col-mode">权限</span>
+          <button
+            type="button"
+            class="sort-head col-mtime"
+            :class="{ active: sortKey === 'modTime' }"
+            :aria-sort="sortKey === 'modTime' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'"
+            @click="toggleSort('modTime')"
+          >
+            <span>修改时间</span>
+            <ChevronUp v-if="sortKey === 'modTime' && sortDir === 'asc'" :size="11" />
+            <ChevronDown v-else-if="sortKey === 'modTime' && sortDir === 'desc'" :size="11" />
+          </button>
         </div>
         <div class="tbody">
           <div
@@ -2154,19 +1832,27 @@ onBeforeUnmount(() => {
                 @change="toggleCheck(row.entry.path)"
               />
             </span>
-            <span class="col-name" draggable="true" @dragstart.stop="dragRemotePath(row, $event)" :title="row.entry.linkTarget ? `${row.entry.path} → ${row.entry.linkTarget}` : row.entry.path">
+            <span class="col-name" draggable="true" @dragstart.stop="dragRemotePath(row, $event)" :title="row.entry.linkTarget ? `${row.entry.path} → ${row.entry.linkTarget} (${entryType(row.entry)})` : `${row.entry.path} (${entryType(row.entry)})`">
               <span :class="['ico', `ico-${fileVisual(row.entry).tone}`]" aria-hidden="true">
                 <component :is="fileVisual(row.entry).icon" :size="18" />
               </span>
               <span class="name-text">{{ row.entry.name }}</span>
             </span>
-            <span class="dim" :title="entryType(row.entry)">{{ entryType(row.entry) }}</span>
-            <span class="col-num dim">{{ entrySize(row.entry) }}</span>
-            <span class="dim mono" :title="row.entry.mode">{{ ownerMode(row.entry.mode) }}</span>
-            <span class="dim" :title="row.entry.modTime">{{ row.entry.modTime }}</span>
+            <span v-if="showTypeColumn" class="dim col-type" :title="entryType(row.entry)">{{ entryType(row.entry) }}</span>
+            <span class="col-num dim col-size">{{ entrySize(row.entry) }}</span>
+            <span class="dim mono col-mode" :title="row.entry.mode">{{ ownerMode(row.entry.mode) }}</span>
+            <span class="dim col-mtime" :title="row.entry.modTime">{{ row.entry.modTime }}</span>
           </div>
           <p v-if="visibleRows.length === 0" class="empty">
-            {{ pathBusy ? '正在读取目录…' : rows.length > 0 ? '当前已隐藏点文件，点上方眼睛图标可显示。' : '此目录为空，或尚未选择远端路径。' }}
+            {{
+              pathBusy
+                ? '正在读取目录…'
+                : fileFilter.trim()
+                  ? `没有匹配「${fileFilter.trim()}」的文件或目录。`
+                  : rows.length > 0
+                    ? '当前已隐藏点文件，点上方眼睛图标可显示。'
+                    : '此目录为空，或尚未选择远端路径。'
+            }}
           </p>
         </div>
       </div>
@@ -2252,8 +1938,17 @@ onBeforeUnmount(() => {
         </button>
         <button role="menuitem" :disabled="actionRows.length !== 1" @click="contextOpen">
           <FolderOpen v-if="contextMenu.row.entry.dir" :size="14" />
+          <FileImage v-else-if="imageMimeType(contextMenu.row.entry.name)" :size="14" />
           <FilePenLine v-else :size="14" />
-          {{ contextMenu.row.entry.dir ? '打开目录' : '在线编辑' }}
+          {{ contextMenu.row.entry.dir ? '打开目录' : imageMimeType(contextMenu.row.entry.name) ? '预览图片' : '在线编辑' }}
+        </button>
+        <button
+          v-if="!contextMenu.row.entry.dir && !imageMimeType(contextMenu.row.entry.name)"
+          role="menuitem"
+          :disabled="actionRows.length !== 1"
+          @click="contextTail"
+        >
+          <FileText :size="14" />实时追踪日志 (Tail)
         </button>
         <button role="menuitem" :disabled="!canDownload" @click="contextDownload">
           <ArrowDownToLine :size="14" />下载
@@ -2437,135 +2132,32 @@ onBeforeUnmount(() => {
       </form>
     </div>
 
-    <div v-if="remoteCopyOpen" class="overlay">
-      <form class="card remote-copy-dialog" role="dialog" aria-modal="true" aria-labelledby="remote-copy-title" @submit.prevent="submitRemoteCopy">
-        <header class="remote-copy-head">
-          <span class="remote-copy-icon"><ArrowRight :size="17" /></span>
-          <span><strong id="remote-copy-title">复制到服务器</strong><small>通过本地安全中转，不在源服务器执行 scp</small></span>
-          <button class="mini icon-only" type="button" title="关闭" aria-label="关闭" :disabled="remoteCopyBusy" @click="closeRemoteCopyDialog"><X :size="14" /></button>
-        </header>
-        <div class="remote-copy-body">
-          <label class="field-label">源文件</label>
-          <div class="remote-copy-source" :title="remoteCopySource?.entry.path">{{ remoteCopySource?.entry.path }}</div>
-          <label class="field-label" for="remote-copy-session">目标服务器</label>
-          <select id="remote-copy-session" class="text-input" :value="remoteCopyDestinationSession" :disabled="remoteCopyBusy || remoteCopySessions.length === 0" @change="changeRemoteCopyDestination(($event.target as HTMLSelectElement).value)">
-            <option value="" disabled>{{ remoteCopySessions.length ? '选择已打开的服务器' : '没有其他已打开的服务器' }}</option>
-            <option v-for="item in remoteCopySessions" :key="item.id" :value="item.id">{{ item.title || item.host }} · {{ item.host }}</option>
-          </select>
-          <label class="field-label" for="remote-copy-dir">目标目录</label>
-          <input id="remote-copy-dir" v-model="remoteCopyDestinationDir" class="text-input" placeholder="/var/backup" :disabled="remoteCopyBusy || !remoteCopyDestinationSession" />
-          <label class="check-row"><input v-model="remoteCopyOverwrite" type="checkbox" :disabled="remoteCopyBusy || !remoteCopyDestinationSession" /><span>覆盖同名文件</span></label>
-          <p v-if="remoteCopySessions.length === 0" class="dialog-error">请先打开另一个 SSH 服务器会话。</p>
-          <p v-if="remoteCopyError" class="dialog-error" role="alert">{{ remoteCopyError }}</p>
-        </div>
-        <footer class="card-actions">
-          <button class="btn ghost" type="button" :disabled="remoteCopyBusy" @click="closeRemoteCopyDialog">取消</button>
-          <button class="btn primary" type="submit" :disabled="remoteCopyBusy || !remoteCopyDestinationSession || !remoteCopySource">
-            <LoaderCircle v-if="remoteCopyBusy" class="spin" :size="13" /><ArrowRight v-else :size="13" /><span>{{ remoteCopyBusy ? '正在复制…' : '开始复制' }}</span>
-          </button>
-        </footer>
-      </form>
-    </div>
+    <SftpRemoteCopyDialog
+      v-if="remoteCopyTarget"
+      :session-id="props.sessionId"
+      :source-path="remoteCopyTarget.entry.path"
+      @close="remoteCopyTarget = null"
+      @copied="remoteCopyTarget = null"
+      @error="(msg: string) => fail(msg, '')"
+    />
     </Teleport>
 
-    <!-- Floating transfer window: it stays visible without consuming the
-         SFTP layout height, so the file-panel edge toggle remains clickable. -->
-    <div class="transfers" :class="{ open: transfers.length > 0 || summary !== null }">
-      <div class="transfers-head">
-        <button class="transfer-open" :class="{ active: transferFilter === 'all' }" :aria-pressed="transferFilter === 'all'" @click="transferFilter = 'all'">
-          <span>传输</span><span class="transfer-count">{{ transfers.length }}</span>
-        </button>
-        <button class="transfer-open" :class="{ active: transferFilter === 'download' }" :aria-pressed="transferFilter === 'download'" @click="transferFilter = 'download'">下载<span class="transfer-count">{{ downloadCount }}</span></button>
-        <button class="transfer-open" :class="{ active: transferFilter === 'upload' }" :aria-pressed="transferFilter === 'upload'" @click="transferFilter = 'upload'">上传<span class="transfer-count">{{ uploadCount }}</span></button>
-        <button class="transfer-open" :class="{ active: transferFilter === 'copy' }" :aria-pressed="transferFilter === 'copy'" @click="transferFilter = 'copy'">复制<span class="transfer-count">{{ copyCount }}</span></button>
-        <span class="tabs-spacer"></span>
-        <span v-if="transferStats.running > 0" class="transfer-running">{{ transferStats.running }} 项进行中</span>
-        <button class="mini icon-only" title="打开传输详情" aria-label="打开传输详情" @click="openTransferDetails"><Maximize2 :size="13" /></button>
-      </div>
-      <div v-if="latestTransfer" class="transfer-compact" :class="{ bad: !!latestTransfer.error }">
-        <button class="transfer-preview" title="查看传输详情" @click="openTransferDetails">
-          <span class="transfer-file-icon"><File :size="20" /></span>
-          <span class="t-name" :title="latestTransfer.name">{{ latestTransfer.name }}</span>
-          <span class="transfer-progress">
-            <span class="t-bar" role="progressbar" :aria-valuenow="Math.round(percent(latestTransfer))" aria-valuemin="0" aria-valuemax="100" :aria-label="`${latestTransfer.name} 传输进度`"><span class="t-fill" :style="{ width: `${percent(latestTransfer)}%` }"></span></span>
-            <span class="t-size">{{ formatBytes(latestTransfer.current) }} / {{ formatBytes(latestTransfer.total) }}</span>
-          </span>
-          <span class="t-state" :title="latestTransfer.error" :class="{ bad: !!latestTransfer.error, ok: latestTransfer.done && !latestTransfer.error }">
-            <CircleAlert v-if="latestTransfer.error" :size="16" />
-            <CircleCheck v-else-if="latestTransfer.done" :size="16" />
-            <LoaderCircle v-else class="spin" :size="15" />
-            <span>{{ latestTransfer.done ? transferLabel(latestTransfer) : `${Math.round(percent(latestTransfer))}%` }}</span>
-          </span>
-        </button>
-        <button v-if="latestTransfer.direction === 'download' && latestTransfer.done && !latestTransfer.error" class="mini icon-only" title="打开下载文件" aria-label="打开下载文件" @click="openDownloadedTransfer(latestTransfer)"><FolderOpen :size="15" /></button>
-        <button
-          v-if="!latestTransfer.done && !latestTransfer.error"
-          class="mini icon-only"
-          :class="{ cancelling: latestTransfer.cancelling }"
-          :title="latestTransfer.cancelling ? '正在取消…' : '取消传输'"
-          aria-label="取消传输"
-          :disabled="latestTransfer.cancelling"
-          @click="cancelTransfer(latestTransfer)"
-        ><LoaderCircle v-if="latestTransfer.cancelling" class="spin" :size="13" /><X v-else :size="13" /></button>
-        <button v-else class="mini icon-only" title="移除已结束的传输记录" aria-label="移除传输记录" @click="dropTransfer(latestTransfer.key)"><X :size="13" /></button>
-      </div>
-      <div v-else class="transfer-empty">{{ transferFilter === 'all' ? '暂无传输任务，可拖入文件上传' : transferFilter === 'download' ? '暂无下载任务' : transferFilter === 'upload' ? '暂无上传任务' : '暂无跨服务器复制任务' }}</div>
-    </div>
-
+    <!-- Transfer tasks pop open in a Liquid Glass modal and collapse into the
+         top-right toolbar button so the file list stays unobstructed. -->
     <Teleport to="body">
-    <div v-if="transferDetailsOpen" class="overlay">
-      <section class="card transfer-center" role="dialog" aria-modal="true" aria-labelledby="transfer-center-title">
-        <header class="transfer-center-head">
-          <span>
-            <strong id="transfer-center-title">传输详情</strong>
-            <small>运行 {{ transferStats.running }} · 完成 {{ transferStats.completed }} · 失败 {{ transferStats.failed }}</small>
-          </span>
-          <button class="mini icon-only" title="关闭" aria-label="关闭传输详情" @click="closeTransferDetails"><X :size="14" /></button>
-        </header>
-
-        <div class="transfer-overall">
-          <div>
-            <span>总体进度</span>
-            <strong>{{ formatBytes(transferStats.current) }} / {{ formatBytes(transferStats.total) }}</strong>
-          </div>
-          <span class="t-bar"><span class="t-fill" :style="{ width: `${transferStats.percent}%` }"></span></span>
-        </div>
-
-        <div class="transfer-detail-list">
-          <article v-for="row in detailedTransfers" :key="row.key" class="transfer-detail-row" :class="{ bad: !!row.error }">
-            <div class="transfer-detail-main">
-              <span class="transfer-direction" :class="row.direction">{{ row.direction === 'download' ? '下载' : row.direction === 'copy' ? '复制' : '上传' }}</span>
-              <strong :title="row.name">{{ row.name }}</strong>
-              <span class="transfer-detail-size">{{ formatBytes(row.current) }} / {{ formatBytes(row.total) }}</span>
-              <span class="transfer-detail-state" :class="{ bad: !!row.error, ok: row.done && !row.error }">{{ transferLabel(row) }}</span>
-              <button
-                v-if="!row.done && !row.error"
-                class="mini icon-only"
-                :class="{ cancelling: row.cancelling }"
-                :title="row.cancelling ? '正在取消…' : '取消传输'"
-                aria-label="取消传输"
-                :disabled="row.cancelling"
-                @click="cancelTransfer(row)"
-              ><LoaderCircle v-if="row.cancelling" class="spin" :size="12" /><X v-else :size="12" /></button>
-              <button v-else class="mini icon-only" title="移除记录" aria-label="移除传输记录" @click="dropTransfer(row.key)"><X :size="12" /></button>
-            </div>
-            <span class="t-bar"><span class="t-fill" :style="{ width: `${percent(row)}%` }"></span></span>
-            <div class="transfer-paths">
-              <span><b>来源</b><code :title="row.srcPath">{{ row.srcPath || '—' }}</code></span>
-              <span><b>目标</b><code :title="row.dstPath">{{ row.dstPath || '—' }}</code></span>
-            </div>
-            <p v-if="row.error" class="transfer-detail-error">{{ row.error }}</p>
-          </article>
-          <p v-if="detailedTransfers.length === 0" class="empty">暂无传输任务。</p>
-        </div>
-
-        <footer class="transfer-center-foot">
-          <span>完成记录会保留到手动清除</span>
-          <button class="btn" :disabled="!hasFinishedTransfers" @click="clearTransfers">清除已完成</button>
-          <button class="btn primary" @click="closeTransferDetails">关闭</button>
-        </footer>
-      </section>
-    </div>
+    <SftpTransferCenterDialog
+      v-if="transferDialogMounted"
+      :open="transferDetailsOpen"
+      :transfers="transfers"
+      :stats="transferStats"
+      :upload-busy="uploadBusy"
+      :can-upload="Boolean(props.sessionId)"
+      @close="closeTransferDetails"
+      @open-downloaded="openDownloadedTransfer"
+      @cancel="cancelTransfer"
+      @drop="dropTransfer"
+      @upload-file="uploadPicked(false)"
+    />
 
     <!-- ================= upload conflict ================= -->
     <div v-if="uploadConflict" class="overlay">
@@ -2593,182 +2185,126 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ================= confirm ================= -->
-    <div v-if="confirmBox" class="overlay confirm-overlay">
-      <div class="card">
-        <div class="card-title">请确认</div>
-        <p class="card-text">{{ confirmBox.text }}</p>
-        <div class="card-actions">
-          <button class="btn danger" @click="runConfirm">确认</button>
-          <button class="btn ghost" @click="closeConfirm">取消</button>
-        </div>
+      <div v-if="confirmBox" class="overlay confirm-overlay" @click.self="closeConfirm">
+        <section
+          class="card confirm-dialog"
+          :class="{ 'is-warn': confirmBox.kind === 'warn' }"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="confirm-dialog-title"
+        >
+          <header class="confirm-dialog-head">
+            <span class="confirm-dialog-icon" :class="confirmBox.kind === 'warn' ? 'warn' : 'danger'">
+              <CircleAlert v-if="confirmBox.kind === 'warn'" :size="18" />
+              <Trash2 v-else :size="18" />
+            </span>
+            <span class="confirm-dialog-titles">
+              <strong id="confirm-dialog-title">{{ confirmBox.title }}</strong>
+              <small v-if="confirmBox.subtitle" :title="confirmBox.subtitle">{{ confirmBox.subtitle }}</small>
+            </span>
+            <button class="mini icon-only confirm-dialog-close" title="关闭" aria-label="关闭确认窗口" @click="closeConfirm"><X :size="14" /></button>
+          </header>
+
+          <div class="confirm-dialog-body">
+            <div v-if="confirmBox.target" class="confirm-target-pill" :title="confirmBox.target">
+              <File :size="14" />
+              <span>{{ confirmBox.target }}</span>
+            </div>
+            <p class="confirm-dialog-text">{{ confirmBox.text }}</p>
+            <div v-if="confirmBox.warning" class="confirm-dialog-warn">
+              <CircleAlert :size="14" />
+              <span>{{ confirmBox.warning }}</span>
+            </div>
+          </div>
+
+          <footer class="confirm-dialog-actions">
+            <button class="btn confirm-btn-cancel" @click="closeConfirm">取消</button>
+            <button class="btn confirm-btn-danger" @click="runConfirm">{{ confirmBox.confirmLabel || '确认' }}</button>
+          </footer>
+        </section>
       </div>
-    </div>
 
     <!-- ================= delete progress ================= -->
-    <div v-if="deleteProgress" class="overlay">
-      <section class="card operation-progress-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-progress-title">
-        <div class="operation-progress-heading">
-          <span class="operation-progress-icon danger"><Trash2 :size="16" /></span>
-          <span>
-            <strong id="delete-progress-title">{{ deleteProgress.refreshing ? '正在刷新文件列表' : '正在删除' }}</strong>
-            <small>
-              {{ deleteProgress.refreshing
-                ? `${deleteProgress.total} / ${deleteProgress.total} 个所选项目已处理`
-                : `第 ${Math.min(deleteProgress.current + 1, deleteProgress.total)} / ${deleteProgress.total} 个所选项目` }}
-            </small>
-          </span>
-        </div>
-        <div class="activity-progress operation-progress-body" role="status" aria-live="polite">
-          <div class="activity-progress-head">
-            <span><LoaderCircle class="spin" :size="14" /><strong>{{ deleteProgress.refreshing ? '正在同步最新目录内容' : deleteProgress.name }}</strong></span>
-            <small>
-              {{ deleteProgress.itemTotal > 0
-                ? `${deleteProgress.itemCurrent} / ${deleteProgress.itemTotal} 个条目`
-                : deleteProgress.itemCurrent > 0
-                  ? `已删除 ${deleteProgress.itemCurrent} 个条目`
-                  : '正在统计目录内容' }}
-              · {{ elapsedText(activityElapsed) }}
-            </small>
+      <div v-if="deleteProgress" class="overlay confirm-overlay">
+        <section class="card operation-progress-dialog delete-progress-glass" role="dialog" aria-modal="true" aria-labelledby="delete-progress-title">
+          <div class="operation-progress-heading">
+            <span class="operation-progress-icon danger"><Trash2 :size="17" /></span>
+            <span>
+              <strong id="delete-progress-title">{{ deleteProgress.refreshing ? '正在刷新文件列表' : '正在删除远端项目' }}</strong>
+              <small>
+                {{ deleteProgress.refreshing
+                  ? `${deleteProgress.total} / ${deleteProgress.total} 个所选项目已处理`
+                  : `第 ${Math.min(deleteProgress.current + 1, deleteProgress.total)} / ${deleteProgress.total} 个所选项目` }}
+              </small>
+            </span>
           </div>
-          <div class="activity-progress-track" aria-label="删除进行中">
-            <span
-              class="activity-progress-fill"
-              :class="{ indeterminate: deleteProgress.itemTotal <= 0 || deleteProgress.refreshing }"
-              :style="deleteProgress.itemTotal > 0 && !deleteProgress.refreshing
-                ? { width: `${operationPercent(deleteProgress.itemCurrent, deleteProgress.itemTotal)}%` }
-                : undefined"
-            ></span>
+          <div class="activity-progress operation-progress-body" role="status" aria-live="polite">
+            <div class="activity-progress-head">
+              <span><i class="delete-pulse-dot" aria-hidden="true"></i><strong>{{ deleteProgress.refreshing ? '正在同步最新目录内容' : deleteProgress.name }}</strong></span>
+              <small>
+                {{ deleteProgress.itemTotal > 0
+                  ? `${deleteProgress.itemCurrent} / ${deleteProgress.itemTotal} 个条目`
+                  : deleteProgress.itemCurrent > 0
+                    ? `已删除 ${deleteProgress.itemCurrent} 个条目`
+                    : '正在统计目录内容' }}
+                · {{ elapsedText(activityElapsed) }}
+              </small>
+            </div>
+            <div class="activity-progress-track delete-progress-track" aria-label="删除进行中">
+              <span
+                class="activity-progress-fill delete-progress-fill"
+                :class="{ indeterminate: deleteProgress.itemTotal <= 0 || deleteProgress.refreshing }"
+                :style="deleteProgress.itemTotal > 0 && !deleteProgress.refreshing
+                  ? { width: `${operationPercent(deleteProgress.itemCurrent, deleteProgress.itemTotal)}%` }
+                  : undefined"
+              ></span>
+            </div>
+            <div class="activity-progress-detail" :title="deleteProgress.currentPath">{{ deleteProgress.currentPath }}</div>
           </div>
-          <div class="activity-progress-detail" :title="deleteProgress.currentPath">{{ deleteProgress.currentPath }}</div>
-        </div>
-      </section>
-    </div>
-
-    <!-- ================= permission editor ================= -->
-    <div v-if="permissionOpen" class="overlay">
-      <form class="card permission-card" @submit.prevent="submitPermission">
-        <div class="permission-heading">
-          <span class="permission-icon"><Shield :size="16" /></span>
-          <span>
-            <strong>修改权限</strong>
-            <small :title="permissionPath">{{ permissionName }}</small>
-          </span>
-        </div>
-
-        <div class="permission-presets" aria-label="常用权限">
-          <span>常用</span>
-          <button v-for="preset in ['644', '755', '600', '700']" :key="preset" type="button" @click="usePermissionPreset(preset)">
-            {{ preset }}
-          </button>
-        </div>
-
-        <div class="permission-grid">
-          <span></span>
-          <strong>所有者</strong>
-          <strong>用户组</strong>
-          <strong>其他用户</strong>
-          <template v-for="permission in PERMISSION_OPTIONS" :key="permission.bit">
-            <span>{{ permission.label }}</span>
-            <label v-for="scope in PERMISSION_SCOPES" :key="scope">
-              <input
-                type="checkbox"
-                :checked="permissionChecked(scope, permission.bit)"
-                :disabled="permissionBusy"
-                @change="setPermission(scope, permission.bit, $event)"
-              />
-            </label>
-          </template>
-        </div>
-
-        <div class="permission-value-row">
-          <label>
-            <span>八进制权限</span>
-            <input
-              v-model="permissionValue"
-              class="permission-input"
-              inputmode="numeric"
-              maxlength="4"
-              spellcheck="false"
-              :disabled="permissionBusy"
-              @input="permissionError = ''"
-            />
-          </label>
-          <code :class="{ invalid: !permissionValid }">{{ permissionPreview }}</code>
-        </div>
-
-        <p v-if="permissionError" class="dialog-error" role="alert">{{ permissionError }}</p>
-        <div class="card-actions">
-          <button class="btn primary" type="submit" :disabled="permissionBusy || !permissionValid">
-            {{ permissionBusy ? '应用中…' : '应用权限' }}
-          </button>
-          <button class="btn ghost" type="button" :disabled="permissionBusy" @click="closePermissionDialog">取消</button>
-        </div>
-      </form>
-    </div>
-
-    <!-- ================= text editor ================= -->
-    <div v-if="editorOpen" class="overlay">
-      <div class="card wide">
-        <div class="card-title">
-          编辑 {{ editorPath }}
-          <span v-if="editorDirty" class="dirty">· 未保存</span>
-        </div>
-        <p v-if="tooBigToSave" class="card-warn">
-          文件大小 {{ formatBytes(editorBytes) }}，超过 1 MB，不适合作为文本编辑（可能是二进制文件），保存已被禁用。
-        </p>
-        <div v-if="editorNotice" class="editor-notice" :class="editorNotice.kind" role="status" aria-live="polite">
-          <LoaderCircle v-if="editorNotice.kind === 'loading'" class="spin" :size="14" />
-          <CircleCheck v-else-if="editorNotice.kind === 'success'" :size="14" />
-          <CircleAlert v-else :size="14" />
-          <span>{{ editorNotice.text }}</span>
-        </div>
-        <div v-if="editorSearchOpen" class="editor-search" role="search">
-          <Search :size="14" aria-hidden="true" />
-          <input
-            ref="editorSearchInput"
-            v-model="editorSearchQuery"
-            type="search"
-            placeholder="搜索当前文件"
-            aria-label="搜索当前文件"
-            @keydown="onEditorSearchKeydown"
-          />
-          <span class="editor-search-count" :class="{ empty: editorSearchQuery && !editorSearchCount }">
-            {{ editorSearchQuery ? `${editorSearchPosition}/${editorSearchCount}` : '输入关键词' }}
-          </span>
-          <button
-            type="button"
-            class="editor-search-option"
-            :class="{ active: editorSearchCaseSensitive }"
-            :aria-pressed="editorSearchCaseSensitive"
-            title="区分大小写"
-            @click="editorSearchCaseSensitive = !editorSearchCaseSensitive"
-          >Aa</button>
-          <button type="button" title="上一个（Shift+Enter）" aria-label="上一个匹配" @click="moveEditorSearch(-1)"><ChevronUp :size="15" /></button>
-          <button type="button" title="下一个（Enter）" aria-label="下一个匹配" @click="moveEditorSearch(1)"><ChevronDown :size="15" /></button>
-          <button type="button" title="关闭搜索（Esc）" aria-label="关闭搜索" @click="closeEditorSearch"><X :size="15" /></button>
-        </div>
-        <textarea
-          ref="editorTextarea"
-          v-model="editorText"
-          class="editor"
-          spellcheck="false"
-          :disabled="editorLoading || editorLoadFailed"
-          @keydown="onEditorKeydown"
-        ></textarea>
-        <div class="card-foot">
-          <span class="hint">{{ formatBytes(editorDraftBytes) }}</span>
-          <span class="tabs-spacer"></span>
-          <button class="btn ghost" type="button" @click="editorSearchOpen ? closeEditorSearch() : openEditorSearch()">
-            <Search :size="14" />搜索
-          </button>
-          <button v-if="editorLoadFailed" class="btn" :disabled="editorLoading" @click="loadEditorContent">重试</button>
-          <button class="btn primary" :disabled="editorLoading || editorSaving || editorLoadFailed || tooBigToSave" @click="saveEditor">
-            {{ editorSaving ? '保存中…' : '保存' }}
-          </button>
-          <button class="btn ghost" @click="requestCloseEditor">关闭</button>
-        </div>
+        </section>
       </div>
-    </div>
+
+    <SftpPermissionDialog
+      v-if="permissionTarget"
+      :session-id="props.sessionId"
+      :path="permissionTarget.entry.path"
+      :name="permissionTarget.entry.name"
+      :mode="permissionTarget.entry.mode"
+      @close="permissionTarget = null"
+      @applied="onPermissionApplied"
+      @error="(msg: string) => fail(msg, '')"
+    />
+
+    <SftpLogTailDialog
+      v-if="tailTarget"
+      :session-id="props.sessionId"
+      :path="tailTarget.entry.path"
+      :name="tailTarget.entry.name"
+      :initial-size="tailTarget.entry.size"
+      @close="tailTarget = null"
+      @open-editor="openTailInEditor"
+    />
+
+    <SftpImagePreviewDialog
+      v-if="imagePreviewTarget"
+      :session-id="props.sessionId"
+      :path="imagePreviewTarget.entry.path"
+      :name="imagePreviewTarget.entry.name"
+      :bytes="imagePreviewTarget.entry.size || 0"
+      @close="imagePreviewTarget = null"
+      @download="downloadPreviewImage"
+    />
+
+    <SftpTextEditorDialog
+      v-if="editorTargetPath"
+      ref="editorDialogRef"
+      :session-id="props.sessionId"
+      :path="editorTargetPath"
+      @close="editorTargetPath = ''"
+      @confirm-discard="confirmDiscardEditor"
+      @notice="(msg: string) => emit('notice', msg)"
+      @error="(msg: string) => fail(msg, '')"
+    />
     </Teleport>
   </section>
 </template>
@@ -2804,18 +2340,19 @@ onBeforeUnmount(() => {
 .bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex: 0 0 54px;
-  padding: 10px 12px 6px;
+  gap: 4px;
+  flex: 0 0 42px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .nav-button {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
-  flex: 0 0 34px;
-  background: var(--panel);
+  flex: 0 0 28px;
+  background: var(--surface-tab);
   border: 1px solid var(--border);
   border-radius: 7px;
   color: var(--muted-strong);
@@ -2824,8 +2361,65 @@ onBeforeUnmount(() => {
 }
 
 .nav-button:disabled { opacity: 0.4; cursor: default; }
-.path-input { height: 34px; font-family: var(--ui-font); }
-.path-meta { display: flex; align-items: center; gap: 6px; padding: 0 12px 6px; flex: 0 0 28px; min-width: 0; border-bottom: 1px solid var(--border); }
+
+.path-hybrid {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px 0 6px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: text;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+
+.path-hybrid:hover {
+  border-color: var(--border-strong);
+}
+
+.path-hybrid.editing {
+  padding: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.path-hybrid .path-input {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-family: Menlo, Monaco, monospace;
+}
+
+.path-edit-btn {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.65;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+
+.path-hybrid:hover .path-edit-btn {
+  opacity: 1;
+}
+
+.path-edit-btn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
 
 .nav-button:hover {
   color: var(--text);
@@ -2855,8 +2449,7 @@ onBeforeUnmount(() => {
 }
 
 .path-input:focus,
-.inline-input:focus,
-.editor:focus {
+.inline-input:focus {
   border-color: var(--accent);
 }
 
@@ -2901,10 +2494,10 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 48px;
-  flex: 0 0 48px;
+  min-height: 42px;
+  flex: 0 0 42px;
   overflow: hidden;
-  padding: 6px 10px;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--border);
   background: transparent;
 }
@@ -2913,8 +2506,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 36px;
-  border-radius: 13px;
+  height: 34px;
+  border-radius: 12px;
 }
 
 .tab {
@@ -2922,14 +2515,14 @@ onBeforeUnmount(() => {
   min-width: 0;
   max-width: none;
   background: transparent;
-  height: 28px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
   color: var(--muted);
-  border-radius: 10px;
-  padding: 0 14px;
+  border-radius: 9px;
+  padding: 0 12px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -3129,9 +2722,13 @@ onBeforeUnmount(() => {
 .thead,
 .trow {
   display: grid;
-  grid-template-columns: 20px minmax(90px, 1fr) 61px 58px 76px 112px;
+  grid-template-columns: 20px minmax(110px, 1fr) 58px 74px 112px;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+}
+.file-table.with-type-col .thead,
+.file-table.with-type-col .trow {
+  grid-template-columns: 20px minmax(96px, 1fr) 60px 56px 74px 112px;
 }
 
 .history-head,
@@ -3208,13 +2805,15 @@ onBeforeUnmount(() => {
 .file-table .col-name { gap: 8px; }
 .file-table .name-text { font-size: 11.5px; }
 .file-table .dim { font-size: 10.5px; }
-@container (max-width: 490px) {
-  .file-table .thead, .file-table .trow { grid-template-columns: 20px minmax(90px, 1fr) 61px 58px 112px; }
-  .file-table .thead > :nth-child(5), .file-table .trow > :nth-child(5) { display: none; }
+@container (max-width: 440px) {
+  .file-table .thead, .file-table .trow { grid-template-columns: 20px minmax(110px, 1fr) 56px 74px; }
+  .file-table.with-type-col .thead, .file-table.with-type-col .trow { grid-template-columns: 20px minmax(96px, 1fr) 56px 56px 74px; }
+  .file-table .col-mtime { display: none; }
 }
-@container (max-width: 390px) {
-  .file-table .thead, .file-table .trow { grid-template-columns: 20px minmax(90px, 1fr) 61px 58px; }
-  .file-table .thead > :nth-child(6), .file-table .trow > :nth-child(6) { display: none; }
+@container (max-width: 340px) {
+  .file-table .thead, .file-table .trow { grid-template-columns: 20px minmax(100px, 1fr) 56px; }
+  .file-table.with-type-col .thead, .file-table.with-type-col .trow { grid-template-columns: 20px minmax(90px, 1fr) 56px 56px; }
+  .file-table .col-mode { display: none; }
   .sync-toggle span { display: none; }
 }
 .file-table.grid-view .thead { display: none; }
@@ -3224,7 +2823,7 @@ onBeforeUnmount(() => {
 .file-table.grid-view .col-name { flex-direction: column; width: 100%; }
 .file-table.grid-view .name-text { width: 100%; text-align: center; }
 .file-table.grid-view .ico, .file-table.grid-view .ico svg { width: 28px; height: 28px; }
-.file-table.grid-view .trow > :nth-child(3), .file-table.grid-view .trow > :nth-child(5), .file-table.grid-view .trow > :nth-child(6) { display: none; }
+.file-table.grid-view .col-type, .file-table.grid-view .col-mode, .file-table.grid-view .col-mtime { display: none; }
 
 .trow {
   min-height: 36px;
@@ -3454,281 +3053,6 @@ onBeforeUnmount(() => {
   color: var(--ok);
 }
 
-.transfers {
-  flex: 0 0 118px;
-  min-height: 118px;
-  padding: 8px 12px 12px;
-  overflow: hidden;
-  background: var(--chrome-bg);
-  border-top: 1px solid var(--border);
-}
-.transfers-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 28px;
-  margin-bottom: 8px;
-}
-.transfer-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.transfer-open.active { color: var(--accent); background: var(--accent-soft); }
-.transfer-count { padding: 0 4px; font-variant-numeric: tabular-nums; border-radius: 4px; background: var(--accent-soft); font-size: 10px; }
-.transfer-running { color: var(--accent); font-size: 10px; white-space: nowrap; }
-.transfer-compact {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  height: 60px;
-  padding: 7px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-}
-.transfer-compact.bad { border-color: var(--danger-border); }
-.transfer-preview {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 32px minmax(60px, 1fr) minmax(88px, 0.8fr) auto;
-  gap: 8px;
-  align-items: center;
-  padding: 0;
-  text-align: left;
-  color: var(--text);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-.transfer-file-icon { height: 36px; display: grid; place-items: center; color: var(--accent); background: var(--accent-soft); border-radius: 6px; }
-.t-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 11px; }
-.transfer-progress { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.t-size { font-size: 10px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.t-bar { display: block; height: 6px; border-radius: 4px; background: var(--panel-3); overflow: hidden; }
-.t-fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.15s linear; }
-.t-state { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
-.t-state.ok { color: var(--ok); }
-.t-state.bad { color: var(--danger); }
-.transfer-empty { height: 60px; display: grid; place-items: center; color: var(--muted); background: var(--panel); border: 1px dashed var(--border); border-radius: 8px; font-size: 11px; }
-@container (max-width: 450px) {
-  .transfer-preview { grid-template-columns: 26px minmax(60px, 1fr) 90px auto; gap: 6px; }
-  .t-state > span, .transfer-running { display: none; }
-  .transfer-file-icon { height: 32px; }
-}
-@container (max-width: 350px) {
-  .transfer-preview { grid-template-columns: minmax(40px, 1fr) 88px auto; }
-  .transfer-file-icon { display: none; }
-  .transfers-head { gap: 3px; }
-  .transfer-open { padding-inline: 5px; }
-}
-.transfer-center {
-  width: min(820px, 94vw);
-  height: min(640px, 84vh);
-  min-height: 440px;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 0;
-}
-
-.transfer-center-head {
-  flex: 0 0 58px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--border);
-}
-
-.transfer-center-head > span:first-child {
-  min-width: 0;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.transfer-center-head strong {
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.transfer-center-head small {
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.transfer-overall {
-  flex: 0 0 66px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 9px;
-  padding: 0 18px;
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--border);
-}
-
-.transfer-overall > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.transfer-overall strong {
-  color: var(--text);
-  font-family: Menlo, Monaco, monospace;
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.transfer-detail-list {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 18px;
-}
-
-.transfer-detail-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 13px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.transfer-detail-row:last-child {
-  border-bottom: 0;
-}
-
-.transfer-detail-main {
-  display: grid;
-  grid-template-columns: 48px minmax(130px, 1fr) 128px 54px 26px;
-  align-items: center;
-  gap: 9px;
-}
-
-.transfer-detail-main > strong {
-  overflow: hidden;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.transfer-direction {
-  display: inline-grid;
-  width: 44px;
-  height: 22px;
-  place-items: center;
-  border-radius: 4px;
-  font-size: 10px;
-}
-
-.transfer-direction.upload {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.transfer-direction.download {
-  color: var(--success-text);
-  background: var(--success-bg);
-}
-
-.transfer-detail-size {
-  color: var(--muted);
-  font-family: Menlo, Monaco, monospace;
-  font-size: 10.5px;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.transfer-detail-state {
-  color: var(--muted);
-  font-size: 11px;
-  text-align: right;
-}
-
-.transfer-detail-state.ok {
-  color: var(--ok);
-}
-
-.transfer-detail-state.bad {
-  color: var(--danger-text);
-}
-
-.transfer-paths {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.transfer-paths > span {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.transfer-paths b {
-  flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 500;
-}
-
-.transfer-paths code {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted-strong);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.transfer-detail-error {
-  margin: 0;
-  padding: 6px 8px;
-  color: var(--danger-text);
-  background: var(--danger-bg);
-  border-left: 2px solid var(--danger-border);
-  font-size: 10.5px;
-  line-height: 1.45;
-  word-break: break-word;
-}
-
-.transfer-center-foot {
-  flex: 0 0 54px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 0 18px;
-  border-top: 1px solid var(--border);
-}
-
-.transfer-center-foot > span {
-  flex: 1;
-  color: var(--muted);
-  font-size: 10.5px;
-}
-
 .overlay {
   position: fixed;
   inset: 0;
@@ -3746,6 +3070,279 @@ onBeforeUnmount(() => {
    later editor overlay cover the confirmation and block its buttons. */
 .confirm-overlay {
   z-index: 120;
+  background: rgba(15, 23, 42, 0.24);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+}
+:global(:root[data-theme='dark'] .confirm-overlay) {
+  background: rgba(4, 7, 12, 0.56);
+}
+
+.confirm-dialog,
+.delete-progress-glass {
+  width: min(430px, 92vw);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  background: rgba(248, 251, 254, 0.84);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 22px 54px rgba(15, 23, 42, 0.18),
+    0 4px 14px rgba(15, 23, 42, 0.08);
+  animation: confirmDialogIn 220ms cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+:global(:root[data-theme='dark'] .confirm-dialog),
+:global(:root[data-theme='dark'] .delete-progress-glass) {
+  background: rgba(22, 27, 36, 0.84);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 26px 64px rgba(0, 0, 0, 0.56),
+    0 4px 16px rgba(0, 0, 0, 0.32);
+}
+
+.confirm-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px 14px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+}
+:global(:root[data-theme='dark'] .confirm-dialog-head) {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.confirm-dialog-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+}
+.confirm-dialog-icon.danger {
+  color: #d93838;
+  background: linear-gradient(155deg, rgba(239, 68, 68, 0.18), rgba(220, 38, 38, 0.07));
+  border: 1px solid rgba(239, 68, 68, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+.confirm-dialog-icon.warn {
+  color: #c27803;
+  background: linear-gradient(155deg, rgba(245, 158, 11, 0.18), rgba(217, 119, 6, 0.07));
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+:global(:root[data-theme='dark'] .confirm-dialog-icon.danger) {
+  color: #ff7b7b;
+  background: linear-gradient(155deg, rgba(248, 113, 113, 0.22), rgba(220, 38, 38, 0.1));
+  border-color: rgba(248, 113, 113, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+:global(:root[data-theme='dark'] .confirm-dialog-icon.warn) {
+  color: #fbbf24;
+  background: linear-gradient(155deg, rgba(251, 191, 36, 0.2), rgba(217, 119, 6, 0.1));
+  border-color: rgba(251, 191, 36, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.confirm-dialog-titles {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.confirm-dialog-titles strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.confirm-dialog-titles small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.confirm-dialog-close {
+  flex: 0 0 26px;
+}
+
+.confirm-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 15px 18px 16px;
+}
+
+.confirm-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.confirm-target-pill span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:global(:root[data-theme='dark'] .confirm-target-pill) {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.confirm-dialog-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.confirm-dialog-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  color: #c23030;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.confirm-dialog-warn svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+:global(:root[data-theme='dark'] .confirm-dialog-warn) {
+  color: #fda4af;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.26);
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px 16px;
+  background: rgba(15, 23, 42, 0.025);
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+:global(:root[data-theme='dark'] .confirm-dialog-actions) {
+  background: rgba(255, 255, 255, 0.025);
+  border-top-color: rgba(255, 255, 255, 0.07);
+}
+
+.confirm-btn-cancel {
+  min-width: 72px;
+  height: 32px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+.confirm-btn-cancel:hover {
+  background: rgba(255, 255, 255, 0.94);
+}
+:global(:root[data-theme='dark'] .confirm-btn-cancel) {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+:global(:root[data-theme='dark'] .confirm-btn-cancel:hover) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.btn.confirm-btn-danger {
+  min-width: 88px;
+  height: 32px;
+  border-radius: 9px;
+  color: #ffffff;
+  font-weight: 600;
+  border: 1px solid rgba(220, 38, 38, 0.65);
+  background: linear-gradient(180deg, #ef5350 0%, #d93636 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 12px rgba(217, 54, 54, 0.28);
+  transition: filter 160ms ease, transform 140ms ease, box-shadow 160ms ease;
+}
+.btn.confirm-btn-danger:hover:not(:disabled) {
+  color: #ffffff;
+  background: linear-gradient(180deg, #f25f5c 0%, #df3d3d 100%);
+  border-color: rgba(220, 38, 38, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 6px 16px rgba(217, 54, 54, 0.36);
+}
+.btn.confirm-btn-danger:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.delete-pulse-dot {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e5484d;
+  box-shadow: 0 0 8px rgba(229, 72, 77, 0.55);
+}
+.delete-pulse-dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(229, 72, 77, 0.55);
+  animation: transferPulseRing 1.7s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+}
+.delete-progress-track {
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.12);
+}
+.delete-progress-fill {
+  border-radius: inherit;
+  background: linear-gradient(90deg, #d93636 0%, #ef5350 65%, #ff7b7b 100%);
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.38);
+}
+
+@keyframes confirmDialogIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+:global(:root[data-motion='reduced'] .confirm-dialog),
+:global(:root[data-motion='reduced'] .delete-progress-glass),
+:global(:root[data-motion='reduced'] .delete-pulse-dot::after) {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .confirm-dialog,
+  .delete-progress-glass,
+  .delete-pulse-dot::after {
+    animation: none !important;
+  }
 }
 
 .card {
@@ -3755,15 +3352,6 @@ onBeforeUnmount(() => {
   padding: 16px 18px;
   width: min(460px, 92vw);
   box-shadow: var(--shadow-popover);
-}
-
-.card.wide {
-  width: min(880px, 94vw);
-  height: min(640px, 86vh);
-  min-height: 420px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .name-dialog {
@@ -3820,82 +3408,6 @@ onBeforeUnmount(() => {
 
 .name-dialog-close {
   flex: 0 0 26px;
-}
-
-.remote-copy-dialog {
-  width: min(500px, 92vw);
-  padding: 0;
-  overflow: hidden;
-}
-
-.remote-copy-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 66px;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--border);
-}
-
-.remote-copy-head > span:nth-child(2) {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.remote-copy-head strong { color: var(--text); font-size: 14px; }
-.remote-copy-head small { color: var(--muted); font-size: 11px; }
-.remote-copy-icon {
-  width: 34px;
-  height: 34px;
-  display: grid;
-  place-items: center;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 7px;
-}
-
-.remote-copy-body {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 16px 18px 8px;
-}
-
-.field-label { color: var(--muted-strong); font-size: 11px; }
-.remote-copy-source {
-  min-height: 34px;
-  padding: 8px 10px;
-  overflow: hidden;
-  color: var(--muted-strong);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-family: Menlo, Monaco, monospace;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.text-input {
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  color: var(--text);
-  background: var(--input);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  outline: none;
-}
-.text-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.check-row { display: flex; align-items: center; gap: 7px; margin-top: 5px; color: var(--muted-strong); font-size: 11px; }
-.check-row input { accent-color: var(--accent); }
-.remote-copy-dialog .card-actions { padding: 12px 18px 16px; }
-
-.transfer-direction.copy {
-  color: var(--accent);
-  background: var(--accent-soft);
 }
 
 .name-dialog-field {
@@ -4329,185 +3841,11 @@ onBeforeUnmount(() => {
   min-height: 32px;
 }
 
-.permission-card {
-  width: min(480px, 92vw);
-  min-height: 350px;
-  box-sizing: border-box;
-}
-
-.permission-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 42px;
-  margin-bottom: 12px;
-}
-
-.permission-heading > span:last-child {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.permission-heading strong {
-  font-size: 14px;
-}
-
-.permission-heading small {
-  max-width: 380px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.permission-icon {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  flex: 0 0 32px;
-  place-items: center;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 6px;
-}
-
-.permission-presets {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.permission-presets button {
-  height: 26px;
-  padding: 0 9px;
-  color: var(--text);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  cursor: pointer;
-  font-family: Menlo, Monaco, monospace;
-}
-
-.permission-presets button:hover,
-.permission-presets button:focus-visible {
-  color: var(--accent);
-  border-color: var(--accent);
-  outline: none;
-}
-
-.permission-grid {
-  display: grid;
-  grid-template-columns: 92px repeat(3, 1fr);
-  align-items: center;
-  overflow: hidden;
-  margin-bottom: 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.permission-grid > * {
-  display: grid;
-  min-height: 38px;
-  margin: 0;
-  place-items: center;
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-}
-
-.permission-grid > :nth-child(4n) {
-  border-right: 0;
-}
-
-.permission-grid > :nth-last-child(-n + 4) {
-  border-bottom: 0;
-}
-
-.permission-grid strong {
-  color: var(--muted);
-  background: var(--panel-2);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.permission-value-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  min-height: 54px;
-  margin-bottom: 8px;
-}
-
-.permission-value-row label {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.permission-input {
-  width: 112px;
-  height: 32px;
-  box-sizing: border-box;
-  padding: 0 9px;
-  color: var(--text);
-  background: var(--input);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  outline: none;
-  font-family: Menlo, Monaco, monospace;
-}
-
-.permission-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-
-.permission-value-row code {
-  display: flex;
-  min-width: 132px;
-  height: 32px;
-  align-items: center;
-  padding: 0 9px;
-  color: var(--success-text);
-  background: var(--success-bg);
-  border: 1px solid var(--success-border);
-  border-radius: 5px;
-  font-size: 12px;
-}
-
-.permission-value-row code.invalid {
-  color: var(--danger-text);
-  background: var(--danger-bg);
-  border-color: var(--danger-border);
-  font-family: inherit;
-  font-size: 10.5px;
-}
-
 .dialog-error {
   min-height: 18px;
   margin: 0 0 8px;
   color: var(--danger-text);
   font-size: 11px;
-}
-
-.card-title {
-  font-size: 13px;
-  font-weight: 600;
-  margin-bottom: 6px;
-  word-break: break-all;
-}
-
-.dirty {
-  color: var(--muted);
-  font-weight: 400;
 }
 
 .card-text {
@@ -4516,104 +3854,6 @@ onBeforeUnmount(() => {
   line-height: 1.7;
   white-space: pre-line;
   margin: 0 0 14px;
-}
-
-.card-warn {
-  color: var(--danger-text);
-  font-size: 11.5px;
-  line-height: 1.6;
-  margin: 0;
-}
-
-.editor-notice {
-  display: flex;
-  min-height: 32px;
-  box-sizing: border-box;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 9px;
-  color: var(--muted);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 11.5px;
-}
-
-.editor-notice.success {
-  color: var(--success-text);
-  background: var(--success-bg);
-  border-color: var(--success-border);
-}
-
-.editor-notice.error {
-  color: var(--danger-text);
-  background: var(--danger-bg);
-  border-color: var(--danger-border);
-}
-
-.editor-search {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 34px;
-  padding: 4px 6px 4px 9px;
-  color: var(--muted-strong);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-}
-
-.editor-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  color: var(--text);
-  background: transparent;
-  font: inherit;
-  font-size: 12px;
-}
-
-.editor-search input::placeholder {
-  color: var(--muted);
-}
-
-.editor-search-count {
-  min-width: 52px;
-  color: var(--muted);
-  font-size: 11px;
-  text-align: center;
-  white-space: nowrap;
-}
-
-.editor-search-count.empty {
-  color: var(--danger-text);
-}
-
-.editor-search button {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  padding: 0;
-  color: var(--muted-strong);
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.editor-search button:hover,
-.editor-search button:focus-visible,
-.editor-search button.active {
-  color: var(--text);
-  background: var(--surface-hover);
-}
-
-.editor-search-option {
-  width: 28px !important;
-  font-size: 11px;
-  font-weight: 700;
 }
 
 .spin {
@@ -4626,72 +3866,86 @@ onBeforeUnmount(() => {
   }
 }
 
-.card-actions,
-.card-foot {
+.card-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-.card-actions {
-  justify-content: flex-end;
-}
-
-.editor {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  box-sizing: border-box;
-  resize: none;
-  background: var(--code-bg);
-  color: var(--text);
-  border: 1px solid var(--border);
+.file-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 6px;
+  padding: 0 8px;
+  height: 30px;
+  flex: 0 0 30px;
   border-radius: 8px;
-  padding: 8px 10px;
-  font-family: Menlo, Monaco, monospace;
-  font-size: 12px;
-  line-height: 1.55;
+  background: var(--input);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.file-filter-bar:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.file-filter-bar input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
   outline: none;
 }
-
-/* Keep transfer feedback visible as a compact floating window. It overlays
-   only the SFTP content area and never changes the panel's layout height. */
-.transfers {
-  display: none;
+.file-filter-count {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
-.transfers.open {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  z-index: 8;
-  display: block;
-  width: min(430px, calc(100% - 24px));
-  min-height: 0;
-  padding: 8px;
-  overflow: hidden;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  box-shadow: var(--shadow-popover);
+.file-filter-clear {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
 }
-.transfers.open .transfers-head {
-  margin-bottom: 6px;
+.file-filter-clear:hover {
+  color: var(--text);
+  background: var(--surface-hover);
 }
-.transfers.open .transfer-compact {
-  height: 54px;
-  padding: 6px;
+.sort-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
 }
-.transfers.open .transfer-file-icon {
-  height: 32px;
+.sort-head.col-num {
+  justify-content: flex-end;
 }
-.transfers.open .transfer-empty {
-  height: 34px;
+.sort-head:hover {
+  color: var(--text);
+  background: var(--surface-hover);
 }
-@container (max-width: 520px) {
-  .transfers.open {
-    right: 8px;
-    bottom: 8px;
-    width: calc(100% - 16px);
-  }
+.sort-head.active {
+  color: var(--accent);
+  font-weight: 600;
 }
 </style>

@@ -1,6 +1,8 @@
 <script lang="ts" setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { X, Zap } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
+import WorkbenchHeading from './WorkbenchHeading.vue'
 
 const props = defineProps<{ cmd: model.QuickCmd }>()
 const emit = defineEmits<{ (e: 'submit', values: Record<string, string>): void; (e: 'cancel'): void }>()
@@ -55,15 +57,20 @@ function submit() {
 
 <template>
   <div class="modal-backdrop">
-    <div class="modal" @keydown.enter.prevent="submit" @keydown.esc.prevent="emit('cancel')">
+    <div class="modal" role="dialog" aria-modal="true" :aria-label="cmd.name || '填充参数'" @keydown.enter.prevent="submit" @keydown.esc.prevent="emit('cancel')">
       <header class="modal-head">
-        <h2>{{ cmd.name || '填充参数' }}</h2>
-        <button class="mini" title="关闭" @click="emit('cancel')">✕</button>
+        <WorkbenchHeading
+          :title="cmd.name || '填充参数'"
+          :subtitle="cmd.note || '填写命令运行参数后发送到当前终端。'"
+          eyebrow="RUN PARAMETERS"
+          :icon="Zap"
+        />
+        <button class="icon-btn" title="关闭" aria-label="关闭" @click="emit('cancel')">
+          <X :size="16" />
+        </button>
       </header>
 
       <div class="modal-body">
-        <p v-if="cmd.note" class="note">{{ cmd.note }}</p>
-
         <p v-if="params.length === 0" class="empty">这条命令没有参数，直接确认即可执行。</p>
 
         <label v-for="(name, i) in params" :key="name" class="field">
@@ -112,14 +119,16 @@ function submit() {
   z-index: 45;
 }
 .modal {
-  width: 520px;
+  width: 560px;
   max-width: calc(100vw - 40px);
-  height: min(520px, calc(100vh - 40px));
+  height: min(540px, calc(100vh - 40px));
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 20px;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
 }
@@ -128,13 +137,29 @@ function submit() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--glass-fill);
   border-bottom: 1px solid var(--border);
 }
-.modal-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.icon-btn:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 .modal-body {
   flex: 1;
@@ -142,7 +167,7 @@ function submit() {
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 16px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -152,7 +177,8 @@ function submit() {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 20px;
+  background: var(--surface-subtle);
   border-top: 1px solid var(--border);
 }
 .foot-hint {
@@ -183,6 +209,7 @@ input {
 }
 input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .preview {
   margin: 0;

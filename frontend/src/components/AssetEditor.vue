@@ -5,6 +5,7 @@ import WorkbenchHeading from './WorkbenchHeading.vue'
 import { model } from '../../wailsjs/go/models'
 import { Assets, DeleteTunnel, SaveAsset, SaveTunnel, TestAsset } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
+import { useDropletIndicator } from '../lib/motion'
 
 const props = defineProps<{
   asset: model.Asset | null
@@ -123,10 +124,20 @@ const ENVIRONMENTS: { value: string; label: string }[] = [
 ]
 
 const CHARSETS: { value: string; label: string }[] = [
-  { value: 'auto', label: '自动' },
-  { value: 'utf-8', label: 'UTF-8' },
-  { value: 'gbk', label: 'GBK' },
+  { value: 'auto', label: '自动（跟随服务器）' },
+  { value: 'UTF-8', label: 'UTF-8' },
+  { value: 'GB18030', label: 'GB18030（中文）' },
+  { value: 'GBK', label: 'GBK' },
+  { value: 'BIG5', label: 'BIG5（繁体）' },
+  { value: 'ISO-8859-1', label: 'ISO-8859-1' },
 ]
+
+function normalizeCharsetOption(value?: string): string {
+  const clean = (value ?? '').trim()
+  if (!clean) return 'auto'
+  const matched = CHARSETS.find((item) => item.value.toLowerCase() === clean.toLowerCase())
+  return matched ? matched.value : clean
+}
 
 const PROXY_METHODS: { value: string; label: string }[] = [
   { value: 'none', label: '无' },
@@ -189,7 +200,7 @@ function emptyForm(): FormState {
     workDir: '',
     enabledEnhanced: false,
     enabledPureTerm: false,
-    enableSftp: false,
+    enableSftp: true,
     enableLog: false,
     enableZmodem: false,
     enableTrzsz: false,
@@ -222,6 +233,13 @@ function emptyTunnelDraft(): TunnelDraft {
 const form = reactive<FormState>(emptyForm())
 const fieldErrors = reactive<FieldErrors>({})
 const tab = ref<TabKey>('basic')
+const navTrackRef = ref<HTMLElement | null>(null)
+const { indicatorStyle: navIndicatorStyle, flowing: navFlowing } = useDropletIndicator(
+  navTrackRef,
+  () => tab.value,
+  '.studio-nav-button.active',
+  'both',
+)
 
 const tunnels = ref<model.Tunnel[]>([])
 const tunnelEditing = ref(false)
@@ -337,7 +355,7 @@ function load(asset: model.Asset | null) {
     next.proxySshId = proxy?.sshId ?? ''
     next.envVars = (asset.envVars ?? []).map((v) => ({ key: v.key ?? '', value: v.value ?? '' }))
     next.terminalType = asset.terminalType || 'xterm-256color'
-    next.charset = asset.charset || 'auto'
+    next.charset = normalizeCharsetOption(asset.charset)
     next.heartbeat = asset.heartbeat ?? 0
     next.timeout = asset.timeout || 12
     next.initialCommand = asset.initialCommand ?? ''
@@ -361,7 +379,7 @@ function load(asset: model.Asset | null) {
     next.heartbeat = props.defaults?.heartbeat ?? next.heartbeat
     next.timeout = props.defaults?.timeout ?? next.timeout
     next.terminalType = props.defaults?.terminalType || next.terminalType
-    next.charset = props.defaults?.charset || next.charset
+    next.charset = normalizeCharsetOption(props.defaults?.charset || next.charset)
     tunnels.value = []
     hasSecret.value = false
     proxyHasSecret.value = false
@@ -623,13 +641,14 @@ function buildAsset(): model.Asset {
   })
 }
 
-function buildInput(): model.AssetInput {
+function buildInput(trustFingerprint = ''): model.AssetInput {
   return model.AssetInput.createFrom({
     asset: buildAsset(),
     secret: form.secret,
     proxySecret: form.proxySecret,
     jumpSecret: form.jumpSecret,
     clearSecret: form.clearSecret,
+    trustFingerprint,
   })
 }
 
@@ -662,9 +681,9 @@ async function submit() {
   }
 }
 
-async function runTest() {
+async function runTest(trustFingerprint = '') {
   error.value = ''
-  test.value = null
+  if (!trustFingerprint) test.value = null
   if (!validate()) {
     tab.value = firstErrorTab()
     error.value = '请先修正标红的字段'
@@ -672,12 +691,18 @@ async function runTest() {
   }
   testing.value = true
   try {
-    test.value = await TestAsset(buildInput())
+    test.value = await TestAsset(buildInput(trustFingerprint))
   } catch (e) {
     error.value = errorText(e)
   } finally {
     testing.value = false
   }
+}
+
+async function trustPresentedHostKey() {
+  const fp = test.value?.presentedKey?.trim()
+  if (!fp || testing.value) return
+  await runTest(fp)
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -712,7 +737,10 @@ onBeforeUnmount(() => {
 
       <div class="tabs-bar studio-sidebar">
         <div class="studio-nav-label">连接配置</div>
-        <nav class="tabs" aria-label="连接配置">
+        <nav ref="navTrackRef" class="tabs has-nav-indicator" :class="{ 'is-flowing': navFlowing }" aria-label="连接配置">
+          <span class="studio-nav-indicator" :style="navIndicatorStyle" aria-hidden="true">
+            <span class="studio-nav-lens"></span>
+          </span>
           <button
             v-for="item in TABS"
             :key="item.key"
@@ -729,10 +757,11 @@ onBeforeUnmount(() => {
 
       <div class="modal-body">
         <div class="studio-page-title"><span>{{ TABS.find(item => item.key === tab)?.description }}</span><small>{{ TABS.findIndex(item => item.key === tab) + 1 }} / {{ TABS.length }}</small></div>
+        <Transition name="studio-panel" mode="out-in">
         <!-- ---------- 标准 ---------- -->
-        <section v-if="tab === 'basic'" class="tab-panel">
+        <section v-if="tab === 'basic'" key="basic" class="tab-panel">
           <section class="studio-section"><div class="studio-section-title"><span>01</span><h3>连接信息</h3><small>给服务器一个易识别的名字</small></div>
-          <div class="grid2">
+          <div class="grid3">
             <label class="field">
               <span class="lbl">名称</span>
               <input v-model="form.name" placeholder="留空则用 user@host" />
@@ -745,17 +774,14 @@ onBeforeUnmount(() => {
                 </option>
               </select>
             </label>
+            <label class="field">
+              <span class="lbl" title="自定义分类可在主界面“新建分类”中创建">所属分类</span>
+              <select v-model="form.category" title="自定义分类可在主界面“新建分类”中创建">
+                <option value="">按环境自动分组</option>
+                <option v-for="name in (props.defaults?.categories ?? [])" :key="name" :value="name">{{ name }}</option>
+              </select>
+            </label>
           </div>
-
-          <label class="field">
-            <span class="lbl">所属分类</span>
-            <select v-model="form.category">
-              <option value="">按环境自动分组</option>
-              <option v-for="name in (props.defaults?.categories ?? [])" :key="name" :value="name">{{ name }}</option>
-            </select>
-            <small>自定义分类可在主界面“新建分类”中创建。</small>
-          </label>
-
           </section>
           <section class="studio-section"><div class="studio-section-title"><span>02</span><h3>访问与认证</h3><small>指定连接目标与登录方式</small></div>
           <div class="row">
@@ -875,7 +901,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- ---------- 隧道 ---------- -->
-        <section v-else-if="tab === 'tunnel'" class="tab-panel">
+        <section v-else-if="tab === 'tunnel'" key="tunnel" class="tab-panel">
           <p v-if="!isEdit" class="note">
             新建连接还没有保存：此处添加的隧道会随连接一起保存。保存后即可单独新增、修改、删除。
           </p>
@@ -1014,7 +1040,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- ---------- 代理 ---------- -->
-        <section v-else-if="tab === 'proxy'" class="tab-panel proxy-panel">
+        <section v-else-if="tab === 'proxy'" key="proxy" class="tab-panel proxy-panel">
           <div class="grid2 proxy-header-grid">
             <label class="field">
               <span class="lbl">代理方式</span>
@@ -1123,7 +1149,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- ---------- 环境变量 ---------- -->
-        <section v-else-if="tab === 'env'" class="tab-panel">
+        <section v-else-if="tab === 'env'" key="env" class="tab-panel">
           <p class="note">会话建立后注入远端 shell 的环境变量，例如 <code>LANG=zh_CN.UTF-8</code>。</p>
 
           <div v-for="(row, index) in form.envVars" :key="index" class="env-row">
@@ -1140,7 +1166,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- ---------- 高级 ---------- -->
-        <section v-else class="tab-panel">
+        <section v-else key="advanced" class="tab-panel">
           <div class="grid2">
             <label class="field">
               <span class="lbl">终端类型</span>
@@ -1163,7 +1189,7 @@ onBeforeUnmount(() => {
             <label class="field grow">
               <span class="lbl">终端心跳时间(秒)</span>
               <input v-model.number="form.heartbeat" type="number" min="0" max="3600" />
-              <small class="hint">值大于0则开启,超过时间未输入会自动清空输入+回车</small>
+              <small class="hint">SSH 协议保活间隔；留 0 使用默认 30 秒</small>
             </label>
             <label class="field grow">
               <span class="lbl">连接超时(秒)</span>
@@ -1264,11 +1290,23 @@ onBeforeUnmount(() => {
             <div class="kv"><span>最近使用</span><code>{{ props.asset?.lastUsedAt || '—' }}</code></div>
           </section>
         </section>
+        </Transition>
+        <section v-if="test && test.hostKeyChanged && test.presentedKey" class="hostkey-mismatch-box" role="alert">
+          <div class="hostkey-mismatch-copy">
+            <strong>主机指纹已变更，已阻止连接</strong>
+            <p>若确认服务器已重装系统或更换密钥，核对下方指纹后可更新信任记录：</p>
+            <div class="kv"><span>已保存指纹</span><code>{{ test.expectedKey || '—' }}</code></div>
+            <div class="kv"><span>本次指纹</span><code>{{ test.presentedKey }}</code></div>
+          </div>
+          <button type="button" class="btn danger sm" :disabled="testing || saving" @click="trustPresentedHostKey">
+            {{ testing ? '更新中…' : '信任新指纹并更新' }}
+          </button>
+        </section>
       </div>
 
       <footer class="modal-foot">
         <div class="test-actions">
-          <button class="btn test-btn" :disabled="testing || saving" @click="runTest">
+          <button class="btn test-btn" :disabled="testing || saving" @click="runTest()">
             <LoaderCircle v-if="testing" class="spin" :size="15" />
             <PlugZap v-else :size="15" />
             {{ testing ? '测试中…' : '测试连接' }}
@@ -1433,6 +1471,18 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+
+.grid3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.85fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .grid3 {
+    grid-template-columns: 1fr;
+  }
 }
 
 .grid2.checks {
@@ -2115,6 +2165,37 @@ input[type='checkbox'] {
   height: 30px;
   flex: 0 0 30px;
   padding: 0;
+}
+
+.hostkey-mismatch-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hostkey-mismatch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.hostkey-mismatch-copy p {
+  margin: 0;
+  opacity: 0.9;
+}
+
+.hostkey-mismatch-box .btn.danger {
+  align-self: flex-start;
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
 }
 
 @media (max-width: 640px) {

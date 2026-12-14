@@ -1,8 +1,10 @@
 <script lang="ts" setup>
 import { computed, ref } from 'vue'
+import { Upload, X } from 'lucide-vue-next'
 import { model } from '../../wailsjs/go/models'
 import { ImportAssets, PickImportFile } from '../../wailsjs/go/main/App'
 import { errorText } from '../lib/api'
+import WorkbenchHeading from './WorkbenchHeading.vue'
 
 const emit = defineEmits<{ (e: 'close'): void; (e: 'done'): void }>()
 
@@ -95,10 +97,17 @@ function close() {
 
 <template>
   <div class="modal-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="导入连接">
       <header class="modal-head">
-        <h2>导入连接</h2>
-        <button class="mini" title="关闭" @click="close">✕</button>
+        <WorkbenchHeading
+          title="导入连接"
+          subtitle="支持 SSH config、HexShell JSON 与 CSV 批量导入。"
+          eyebrow="IMPORT ASSETS"
+          :icon="Upload"
+        />
+        <button class="icon-btn" title="关闭" aria-label="关闭" @click="close">
+          <X :size="16" />
+        </button>
       </header>
 
       <div class="modal-body">
@@ -187,14 +196,16 @@ function close() {
 }
 
 .modal {
-  width: 600px;
+  width: 620px;
   max-width: calc(100vw - 48px);
   height: min(620px, calc(100vh - 48px));
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--glass-fill-strong);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 20px;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
 }
@@ -204,14 +215,31 @@ function close() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 13px 16px;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--glass-fill);
   border-bottom: 1px solid var(--border);
 }
 
-.modal-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .modal-body {
@@ -220,7 +248,7 @@ function close() {
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 16px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -232,9 +260,9 @@ function close() {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 20px;
   border-top: 1px solid var(--border);
-  background: var(--panel-2);
+  background: var(--surface-subtle);
 }
 
 .foot-hint {

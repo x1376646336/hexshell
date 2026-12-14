@@ -433,10 +433,11 @@ func (m *Manager) runSFTPCommandStreaming(id, command string, onLine func(string
 	remoteCommand := command
 	if elevated {
 		if strings.TrimSpace(s.cfg.Secret) == "" {
-			return "", errors.New("SFTP 已提权，但没有可用于远端解压的 sudo 密码")
+			remoteCommand = "sudo -n sh -c " + shellQuote(command)
+		} else {
+			sess.Stdin = strings.NewReader(s.cfg.Secret + "\n")
+			remoteCommand = "sudo -S -p '' sh -c " + shellQuote(command)
 		}
-		sess.Stdin = strings.NewReader(s.cfg.Secret + "\n")
-		remoteCommand = "sudo -S -p '' sh -c " + shellQuote(command)
 	}
 	err = sess.Run(remoteCommand)
 	output.flush()
